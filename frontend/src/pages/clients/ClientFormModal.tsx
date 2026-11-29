@@ -911,7 +911,7 @@ export default function ClientFormModal({
         }}
         onCancel={close}
         footer={
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div className="client-form-footer">
             {isEdit && resetTraffic && (
               <Popconfirm
                 title={t('pages.inbounds.resetTraffic')}
@@ -922,16 +922,18 @@ export default function ClientFormModal({
                 onConfirm={onResetTraffic}
               >
                 <Button
+                  className="client-form-footer-extra"
                   color="danger"
                   variant="filled"
                   icon={<RetweetOutlined aria-hidden />}
                   loading={resetting}
+                  aria-label={t('pages.inbounds.resetTraffic')}
                 >
                   {t('pages.inbounds.resetTraffic')}
                 </Button>
               </Popconfirm>
             )}
-            <div style={{ marginInlineStart: 'auto', display: 'flex', gap: 8 }}>
+            <div className="client-form-footer-actions">
               <Button onClick={close}>{t('cancel')}</Button>
               <Button type="primary" loading={submitting} onClick={onSubmit}>
                 {isEdit ? t('save') : t('create')}
