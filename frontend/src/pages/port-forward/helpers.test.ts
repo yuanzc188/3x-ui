@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   expiryLevel,
-  forwardSaveUrl,
+  groupForwardRules,
   inboundAlreadyBound,
   parsePastedPort,
   whitelistMode,
@@ -24,25 +24,34 @@ const rule = (over: Partial<ForwardRule>): ForwardRule => ({
   ...over,
 });
 
-describe('forwardSaveUrl', () => {
-  it('uses add endpoint when id is absent', () => {
-    expect(forwardSaveUrl(rule({ id: 0 }))).toBe('/panel/api/forward/add');
-  });
-  it('uses update endpoint when id is present', () => {
-    expect(forwardSaveUrl(rule({ id: 5 }))).toBe('/panel/api/forward/update/5');
+describe('groupForwardRules', () => {
+  it('shows all bindings of a rule together while retaining separate legacy rows', () => {
+    const existing = [
+      rule({ id: 1 }),
+      rule({ id: 2, groupKey: 'group' }),
+      rule({ id: 3, groupKey: 'group' }),
+    ];
+    expect(groupForwardRules(existing).map(({ bindings }) => bindings.map(({ id }) => id))).toEqual(
+      [[1], [2, 3]],
+    );
   });
 });
 
 describe('inboundAlreadyBound', () => {
   const existing = [rule({ id: 1, inboundTag: 'in-1000-tcp' })];
+  const inbound = { id: 50, tag: 'in-1000-tcp' };
   it('flags a new rule binding an already-bound inbound', () => {
-    expect(inboundAlreadyBound(existing, 'in-1000-tcp', 0)).toBe(true);
+    expect(inboundAlreadyBound(existing, inbound, null)).toBe(true);
   });
   it('does not flag when editing the same rule', () => {
-    expect(inboundAlreadyBound(existing, 'in-1000-tcp', 1)).toBe(false);
+    expect(inboundAlreadyBound(existing, inbound, existing[0])).toBe(false);
   });
-  it('does not flag a free inbound', () => {
-    expect(inboundAlreadyBound(existing, 'in-2000-tcp', 0)).toBe(false);
+  it('matches renamed inbounds by ID and excludes bindings in the same group', () => {
+    const grouped = rule({ id: 2, groupKey: 'group', inboundId: inbound.id });
+    const renamed = { ...inbound, tag: 'renamed' };
+    expect(inboundAlreadyBound([grouped], renamed, null)).toBe(true);
+    expect(inboundAlreadyBound([grouped], renamed, rule({ id: 3, groupKey: 'group' }))).toBe(false);
+    expect(inboundAlreadyBound(existing, renamed, null)).toBe(false);
   });
 });
 

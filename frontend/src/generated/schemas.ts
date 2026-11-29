@@ -2580,11 +2580,24 @@ export const SCHEMAS: Record<string, unknown> = {
         "format": "int64",
         "type": "integer"
       },
+      "groupKey": {
+        "type": "string"
+      },
       "id": {
+        "type": "integer"
+      },
+      "inboundId": {
         "type": "integer"
       },
       "inboundTag": {
         "type": "string"
+      },
+      "managed": {
+        "type": "boolean"
+      },
+      "nodeId": {
+        "nullable": true,
+        "type": "integer"
       },
       "password": {
         "type": "string"

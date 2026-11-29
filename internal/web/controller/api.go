@@ -124,10 +124,15 @@ var nodeSyncScopeAllow = map[string]map[string]struct{}{
 	"/server/clientIps":            {http.MethodGet: {}, http.MethodPost: {}},
 	"/clients/clientIpsByGuid":     {http.MethodPost: {}},
 	"/hosts/list":                  {http.MethodGet: {}},
+
+	"/forward/nodeGroup/:key":                  {http.MethodPost: {}},
+	"/forward/nodeGroup/:key/check/:inboundId": {http.MethodPost: {}},
 }
 
 var nodeAdminScopeAllow = map[string]map[string]struct{}{
-	"/server/updatePanel": {http.MethodPost: {}},
+	"/server/updatePanel":     {http.MethodPost: {}},
+	"/server/updateForkPanel": {http.MethodPost: {}},
+	"/server/getUpdateStatus": {http.MethodGet: {}},
 }
 
 func scopeAllows(allow map[string]map[string]struct{}, path, method string) bool {

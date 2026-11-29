@@ -1,20 +1,28 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ClipboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Form, Input, InputNumber, Modal, Select, Switch, message } from 'antd';
 import dayjs from 'dayjs';
 
 import { useInboundOptions } from '@/api/queries/useInboundOptions';
-import { DateTimePicker } from '@/components/form';
-import { inboundAlreadyBound, parsePastedPort, parsePastedProxy } from '../helpers';
-import type { ForwardRule } from '../types';
+import type { NodeRecord } from '@/api/queries/useNodesQuery';
+import { DateTimePicker, selectTagRender } from '@/components/form';
+import { RandomUtil } from '@/utils';
+import {
+  forwardInboundLabel,
+  inboundAlreadyBound,
+  parsePastedPort,
+  parsePastedProxy,
+} from '../helpers';
+import type { ForwardDraft, ForwardGroup, ForwardRule } from '../types';
 
 interface Props {
   open: boolean;
-  editing: ForwardRule | null;
+  editing: ForwardRule | ForwardGroup | null;
   rules: ForwardRule[];
+  nodes?: NodeRecord[];
   onCancel: () => void;
-  onSave: (rule: Partial<ForwardRule>) => Promise<unknown>;
+  onSave: (rule: ForwardDraft) => Promise<unknown>;
 }
 
 const emptyValues: Partial<ForwardRule> = {
@@ -49,10 +57,20 @@ function ExpiryPicker({
   );
 }
 
-export default function ForwardFormModal({ open, editing, rules, onCancel, onSave }: Props) {
+export default function ForwardFormModal({
+  open,
+  editing,
+  rules,
+  nodes = [],
+  onCancel,
+  onSave,
+}: Props) {
   const { t } = useTranslation();
   const [messageApi, messageContextHolder] = message.useMessage();
-  const [form] = Form.useForm<ForwardRule>();
+  const [form] = Form.useForm<ForwardDraft>();
+  const [saving, setSaving] = useState(false);
+  const groupKey = useRef('');
+  const legacySeeded = useRef(false);
   const { data: inbounds = [] } = useInboundOptions();
   const domainLimit = Form.useWatch('domainLimit', form);
 
@@ -60,8 +78,24 @@ export default function ForwardFormModal({ open, editing, rules, onCancel, onSav
     if (!open) return;
     // The store outlives the hidden modal; without the reset, Add inherits the last edit.
     form.resetFields();
-    form.setFieldsValue(editing ?? emptyValues);
+    groupKey.current = editing?.groupKey || RandomUtil.randomUUID();
+    legacySeeded.current = false;
+    const bindings = editing && 'bindings' in editing ? editing.bindings : editing ? [editing] : [];
+    form.setFieldsValue({
+      ...emptyValues,
+      ...editing,
+      inboundIds: bindings.flatMap((r) => (r.inboundId ? [r.inboundId] : [])),
+    });
   }, [open, editing, form]);
+
+  useEffect(() => {
+    if (!open || !editing || editing.groupKey || legacySeeded.current) return;
+    const id = inbounds.find((ib) => ib.tag === editing.inboundTag)?.id;
+    if (id != null) {
+      legacySeeded.current = true;
+      if (!form.getFieldValue('inboundIds')?.length) form.setFieldValue('inboundIds', [id]);
+    }
+  }, [open, editing, inbounds, form]);
 
   // A pasted port replaces the field; the native paste splices it into the old digits.
   const pastePort = (e: ClipboardEvent<HTMLInputElement>) => {
@@ -78,27 +112,44 @@ export default function ForwardFormModal({ open, editing, rules, onCancel, onSav
     form.setFieldsValue(proxy);
   };
 
-  const inboundOptions = useMemo(
-    () =>
-      inbounds
-        .filter((ib) => !!ib.tag)
-        .map((ib) => ({
-          value: ib.tag as string,
-          label: `${ib.port ?? ''} · ${ib.tag}${ib.remark ? ` (${ib.remark})` : ''}`,
-        })),
-    [inbounds],
-  );
+  const inboundOptions = useMemo(() => {
+    const names = new Map(nodes.map((node) => [node.id, node.name]));
+    return inbounds
+      .filter((ib) => !!ib.tag)
+      .map((ib) => ({
+        value: ib.id,
+        label: forwardInboundLabel(
+          ib,
+          ib.nodeId == null
+            ? t('pages.inbounds.localPanel')
+            : names.get(ib.nodeId) || `#${ib.nodeId}`,
+        ),
+        disabled: inboundAlreadyBound(rules, ib, editing),
+      }));
+  }, [inbounds, nodes, rules, editing, t]);
 
   const handleOk = async () => {
     const values = await form.validateFields();
-    const editingId = editing?.id ?? 0;
-    if (inboundAlreadyBound(rules, values.inboundTag, editingId)) {
+    if (
+      inbounds.some(
+        (ib) => values.inboundIds?.includes(ib.id) && inboundAlreadyBound(rules, ib, editing),
+      )
+    ) {
       messageApi.error(t('pages.portForward.duplicateInbound'));
       return;
     }
-    const res = (await onSave({ ...editing, ...values })) as { success?: boolean } | undefined;
-    if (res?.success) {
-      onCancel();
+    setSaving(true);
+    try {
+      const res = (await onSave({
+        ...values,
+        id: editing?.id,
+        inboundId: editing?.inboundId,
+        enable: editing?.enable ?? true,
+        groupKey: groupKey.current,
+      })) as { success?: boolean } | undefined;
+      if (res?.success) onCancel();
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -110,15 +161,22 @@ export default function ForwardFormModal({ open, editing, rules, onCancel, onSav
         title={editing ? t('edit') : t('pages.portForward.addRule')}
         onOk={handleOk}
         onCancel={onCancel}
+        confirmLoading={saving}
         destroyOnHidden
       >
         <Form form={form} layout="vertical" initialValues={emptyValues}>
           <Form.Item
-            name="inboundTag"
+            name="inboundIds"
             label={t('pages.portForward.inbound')}
-            rules={[{ required: true }]}
+            rules={[{ type: 'array', required: true, min: 1, max: 128 }]}
           >
-            <Select options={inboundOptions} showSearch optionFilterProp="label" />
+            <Select
+              mode="multiple"
+              options={inboundOptions}
+              showSearch
+              optionFilterProp="label"
+              tagRender={selectTagRender}
+            />
           </Form.Item>
           <Form.Item
             name="destType"

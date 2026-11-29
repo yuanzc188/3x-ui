@@ -1,19 +1,33 @@
-import type { ForwardRule } from './types';
+import type { InboundOption } from '@/schemas/client';
+import { formatInboundLabel } from '@/lib/inbounds/label';
+import type { ForwardGroup, ForwardRule } from './types';
 
-// forwardSaveUrl picks the add vs update endpoint based on whether the rule
-// already has a persisted id.
-export function forwardSaveUrl(rule: Pick<ForwardRule, 'id'>): string {
-  return rule.id ? `/panel/api/forward/update/${rule.id}` : '/panel/api/forward/add';
+export function groupForwardRules(rules: ForwardRule[]): ForwardGroup[] {
+  const groups = new Map<string | number, ForwardGroup>();
+  for (const rule of rules) {
+    const key = rule.groupKey || rule.id;
+    const group = groups.get(key);
+    if (group) group.bindings.push(rule);
+    else groups.set(key, { ...rule, bindings: [rule] });
+  }
+  return [...groups.values()];
 }
 
-// inboundAlreadyBound reports whether another rule (not editingId) already binds
-// inboundTag — enforces "one forward rule per inbound" in the UI before saving.
+export function forwardInboundLabel(inbound: InboundOption, server: string): string {
+  const name = formatInboundLabel(inbound.tag, inbound.remark);
+  return [name, inbound.port, server].filter(Boolean).join(' · ');
+}
+
 export function inboundAlreadyBound(
   rules: ForwardRule[],
-  inboundTag: string,
-  editingId: number,
+  inbound: InboundOption,
+  editing: ForwardRule | null,
 ): boolean {
-  return rules.some((r) => r.inboundTag === inboundTag && r.id !== editingId);
+  return rules.some((r) => {
+    if (r.id === editing?.id || (editing?.groupKey && r.groupKey === editing.groupKey))
+      return false;
+    return r.inboundId ? r.inboundId === inbound.id : r.inboundTag === inbound.tag;
+  });
 }
 
 export type WhitelistMode = 'off' | 'global' | 'custom';

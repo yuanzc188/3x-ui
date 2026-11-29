@@ -3,6 +3,10 @@ export type ForwardDestType = 'socks' | 'http';
 export interface ForwardRule {
   id: number;
   inboundTag: string;
+  groupKey?: string;
+  inboundId?: number;
+  nodeId?: number;
+  managed?: boolean;
   remark?: string;
   destType: ForwardDestType;
   destAddress: string;
@@ -24,6 +28,18 @@ export interface ForwardRule {
   checkErr?: string;
   // List-only: bound inbound has sniffing disabled, whitelist can't match.
   sniffingOff?: boolean;
+}
+
+export interface ForwardGroup extends ForwardRule {
+  bindings: ForwardRule[];
+}
+
+export type ForwardDraft = Partial<ForwardRule> & { inboundIds?: number[] };
+
+export interface ForwardDelivery {
+  groupKey: string;
+  nodeId: number;
+  error?: string;
 }
 
 export interface ForwardSettings {

@@ -25,16 +25,13 @@ describe('NodeList desktop table row keys', () => {
       <NodeList
         nodes={sampleNodes()}
         isMobile={false}
-        selectedIds={[]}
-        onSelectionChange={noop}
         onAdd={noop}
         onMtls={noop}
         onEdit={noop}
         onDelete={noop}
         onProbe={noop}
         onToggleEnable={noop}
-        onUpdateNode={noop}
-        onUpdateSelected={noop}
+        onForkUpdate={noop}
       />,
     );
 

@@ -5,11 +5,14 @@ import { describe, expect, it, vi } from 'vitest';
 
 import ForwardFormModal from '@/pages/port-forward/form/ForwardFormModal';
 import type { ForwardRule } from '@/pages/port-forward/types';
-import { renderWithProviders } from './test-utils';
+import { chooseSelectOption, renderWithProviders } from './test-utils';
 
 vi.mock('@/api/queries/useInboundOptions', () => ({
   useInboundOptions: () => ({
-    data: [{ id: 1, tag: 'in-1', remark: 'A', protocol: 'vless', port: 443, enable: true }],
+    data: [
+      { id: 1, tag: 'in-1', remark: 'A', protocol: 'vless', port: 443, enable: true },
+      { id: 2, tag: 'n-2', remark: 'Remote B', protocol: 'vless', port: 443, nodeId: 21 },
+    ],
     isLoading: false,
   }),
 }));
@@ -51,6 +54,16 @@ async function saved(onSave: ReturnType<typeof vi.fn<SaveFn>>): Promise<Partial<
 }
 
 describe('ForwardFormModal', () => {
+  it('submits a local and a remote inbound together by ID', async () => {
+    const onSave = renderModal(rule);
+    chooseSelectOption('inboundIds', 'Remote B · 443 · #21');
+    expect(await saved(onSave)).toMatchObject({
+      id: 7,
+      inboundIds: [1, 2],
+      groupKey: expect.any(String),
+    });
+  });
+
   it('keeps a clicked provider-expiry date and saves it', async () => {
     const onSave = renderModal(rule);
     const input = document.querySelector('.ant-picker input') as HTMLInputElement;

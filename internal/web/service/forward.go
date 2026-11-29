@@ -78,6 +78,7 @@ func (s *ForwardService) GetAllWithStatus() ([]model.ForwardRule, error) {
 	}
 	for i := range rules {
 		_, rules[i].SniffingOff = sniffingOff[rules[i].InboundTag]
+		rules[i].Managed = rules[i].InheritedDomains != nil
 	}
 	return rules, nil
 }
@@ -118,17 +119,50 @@ func (s *ForwardService) GetByID(id int) (*model.ForwardRule, error) {
 func (s *ForwardService) ActiveRules() ([]model.ForwardRule, error) {
 	db := database.GetDB()
 	var rules []model.ForwardRule
-	if err := db.Model(&model.ForwardRule{}).Where("enable = ?", true).Order("id asc").Find(&rules).Error; err != nil {
+	if err := db.Model(&model.ForwardRule{}).Where("enable = ? AND node_id IS NULL", true).Order("id asc").Find(&rules).Error; err != nil {
 		return nil, err
 	}
-	return rules, nil
+	ids := make([]int, 0, len(rules))
+	for _, rule := range rules {
+		if rule.InboundID != 0 {
+			ids = append(ids, rule.InboundID)
+		}
+	}
+	if len(ids) == 0 {
+		return rules, nil
+	}
+	var inbounds []model.Inbound
+	if err := db.Select("id, tag").Where("id IN ? AND node_id IS NULL", ids).Find(&inbounds).Error; err != nil {
+		return nil, err
+	}
+	tags := make(map[int]string, len(inbounds))
+	for _, inbound := range inbounds {
+		tags[inbound.Id] = inbound.Tag
+	}
+	active := rules[:0]
+	for _, rule := range rules {
+		if rule.InboundID != 0 {
+			rule.InboundTag = tags[rule.InboundID]
+			if rule.InboundTag == "" {
+				continue
+			}
+		}
+		active = append(active, rule)
+	}
+	return active, nil
 }
 
 // Add persists a new rule. The unique constraint on InboundTag enforces the
 // "one rule per inbound" invariant at the DB layer.
 func (s *ForwardService) Add(rule *model.ForwardRule) error {
 	db := database.GetDB()
-	return db.Create(rule).Error
+	copy := forwardRuleFields(*rule)
+	copy.InboundTag = rule.InboundTag
+	if err := db.Create(&copy).Error; err != nil {
+		return err
+	}
+	*rule = copy
+	return nil
 }
 
 // forwardCheckColumns are owned by the health checker; form updates must
@@ -139,17 +173,17 @@ var forwardCheckColumns = []string{"checked_at", "check_ok", "check_ip", "check_
 // zero values such as enable=false), leaving health-check results untouched.
 func (s *ForwardService) Update(rule *model.ForwardRule) error {
 	db := database.GetDB()
-	return db.Model(rule).Select("*").Omit(forwardCheckColumns...).Updates(rule).Error
+	return updateLegacyForward(db.Model(rule).Where("COALESCE(group_key, '') = ''").Select("*").Omit(append(forwardCheckColumns, "group_key", "node_id", "inbound_id", "inherited_domains")...).Updates(rule), rule.Id)
 }
 
 // Delete removes a rule by id.
 func (s *ForwardService) Delete(id int) error {
 	db := database.GetDB()
-	return db.Delete(&model.ForwardRule{}, id).Error
+	return updateLegacyForward(db.Where("COALESCE(group_key, '') = ''").Delete(&model.ForwardRule{}, id), id)
 }
 
 // SetEnable flips only the enable flag without rewriting the rest of the row.
 func (s *ForwardService) SetEnable(id int, enable bool) error {
 	db := database.GetDB()
-	return db.Model(&model.ForwardRule{}).Where("id = ?", id).Update("enable", enable).Error
+	return updateLegacyForward(db.Model(&model.ForwardRule{}).Where("id = ? AND COALESCE(group_key, '') = ''", id).Update("enable", enable), id)
 }

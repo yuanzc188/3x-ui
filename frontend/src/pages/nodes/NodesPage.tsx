@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useQuery } from '@tanstack/react-query';
 import {
-  Alert,
   Button,
   Card,
-  Checkbox,
   Col,
   ConfigProvider,
   Input,
@@ -29,42 +26,12 @@ import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
-import { useNodeMutations } from '@/api/queries/useNodeMutations';
+import { useNodeMutations, type NodeUpdateStatus } from '@/api/queries/useNodeMutations';
 import AppSidebar from '@/layouts/AppSidebar';
 import NodeList from './NodeList';
 import NodeFormModal from './NodeFormModal';
 import { setMessageInstance } from '@/utils/messageBus';
-import { HttpUtil } from '@/utils';
-
-// Confirm-dialog body that lets the operator pick the stable or dev channel for
-// a node panel update. Reports changes via onChange so the imperative
-// modal.confirm onOk can read the latest choice through a ref.
-function UpdateChannelChoice({ onChange }: { onChange: (dev: boolean) => void }) {
-  const { t } = useTranslation();
-  const [dev, setDev] = useState(false);
-  return (
-    <div>
-      <p>{t('pages.nodes.updateConfirmContent')}</p>
-      <Checkbox
-        checked={dev}
-        onChange={(e) => {
-          setDev(e.target.checked);
-          onChange(e.target.checked);
-        }}
-      >
-        {t('pages.nodes.updateDevChannel')}
-      </Checkbox>
-      {dev && (
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginTop: 8 }}
-          title={t('pages.index.devChannelWarning')}
-        />
-      )}
-    </div>
-  );
-}
+import { HttpUtil, PromiseUtil } from '@/utils';
 
 export default function NodesPage() {
   const { t } = useTranslation();
@@ -89,21 +56,9 @@ export default function NodesPage() {
     updatePanels,
   } = useNodeMutations();
 
-  const { data: latestVersion = '' } = useQuery({
-    queryKey: ['server', 'panelUpdateInfo'],
-    queryFn: async () => {
-      const msg = await HttpUtil.get<{ latestVersion?: string }>(
-        '/panel/api/server/getPanelUpdateInfo',
-      );
-      return msg?.obj?.latestVersion || '';
-    },
-    staleTime: 5 * 60 * 1000,
-  });
-
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<'add' | 'edit'>('add');
   const [formNode, setFormNode] = useState<NodeRecord | null>(null);
-  const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [mtlsOpen, setMtlsOpen] = useState(false);
   const [trustCa, setTrustCa] = useState('');
   const [copyingCa, setCopyingCa] = useState(false);
@@ -207,73 +162,86 @@ export default function NodesPage() {
     [setEnable],
   );
 
-  const devRef = useRef(false);
+  const activeUpdates = useRef(new Set<number>());
+  const [updatingIds, setUpdatingIds] = useState<ReadonlySet<number>>(new Set());
+  const updateMonitor = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    updateMonitor.current = controller;
+    return () => controller.abort();
+  }, []);
 
-  const runUpdate = useCallback(
-    async (ids: number[], dev: boolean) => {
-      const msg = await updatePanels(ids, dev);
-      if (!msg?.success) {
-        messageApi.error(msg?.msg || t('somethingWentWrong'));
-        return;
+  const onForkUpdate = useCallback(
+    async (selected: NodeRecord[]) => {
+      const signal = updateMonitor.current?.signal;
+      if (!signal || signal.aborted) return;
+
+      const active = activeUpdates.current;
+      const eligible = selected.filter((node) => !active.has(node.id));
+      if (eligible.length === 0) return;
+      for (const node of eligible) active.add(node.id);
+      setUpdatingIds(new Set(active));
+
+      const release = (id: number) => {
+        active.delete(id);
+        if (!signal.aborted) setUpdatingIds(new Set(active));
+      };
+      const monitor = async (id: number, name: string, runId: string, tag: string) => {
+        const deadline = Date.now() + 8 * 60_000;
+        try {
+          while (!signal.aborted && Date.now() < deadline) {
+            await PromiseUtil.sleep(4_000);
+            if (signal.aborted) return;
+            const msg = await HttpUtil.get<NodeUpdateStatus>(
+              `/panel/api/nodes/forkUpdateStatus/${id}`,
+              undefined,
+              { signal, silent: true, timeout: 11_000 },
+            );
+            if (signal.aborted) return;
+            if (!msg.success || msg.obj?.runId !== runId) continue;
+            if (msg.obj.state === 'success') {
+              messageApi.success(t('pages.nodes.forkUpdateSuccess', { name, tag }));
+              void refetch();
+              return;
+            }
+            if (msg.obj.state === 'failed') {
+              messageApi.error(t('pages.nodes.forkUpdateFailed', { name }));
+              void refetch();
+              return;
+            }
+          }
+          if (!signal.aborted) messageApi.warning(t('pages.nodes.forkUpdateUnconfirmed', { name }));
+        } finally {
+          release(id);
+        }
+      };
+
+      for (let offset = 0; offset < eligible.length; offset += 32) {
+        if (signal.aborted) return;
+        const batch = eligible.slice(offset, offset + 32);
+        const msg = await updatePanels(batch.map((node) => node.id));
+        if (signal.aborted) return;
+        const results = new Map(msg.obj?.map((result) => [result.id, result]));
+        for (const node of batch) {
+          const name = node.name || String(node.id);
+          const result = results.get(node.id);
+          if (msg.success && result?.ok && result.tag) {
+            if (result.runId) {
+              void monitor(node.id, name, result.runId, result.tag);
+              continue;
+            }
+            messageApi.info(t('pages.nodes.forkUpdateCurrent', { name, tag: result.tag }));
+          } else {
+            const detail = result?.error || msg.msg;
+            const title = t('pages.nodes.forkUpdateFailed', { name });
+            messageApi.error(detail ? `${title} (${detail})` : title);
+          }
+          release(node.id);
+        }
       }
-      const results = msg.obj ?? [];
-      const ok = results.filter((r) => r.ok).length;
-      const failed = results.length - ok;
-      if (failed === 0) {
-        messageApi.success(t('pages.nodes.toasts.updateStarted'));
-      } else {
-        const firstError = results.find((r) => !r.ok)?.error ?? '';
-        const base = t('pages.nodes.toasts.updateResult', { ok, failed });
-        messageApi.warning(firstError ? `${base} — ${firstError}` : base);
-      }
-      setSelectedIds([]);
     },
-    [updatePanels, messageApi, t],
+    [messageApi, refetch, t, updatePanels],
   );
-
-  const onUpdateNode = useCallback(
-    (node: NodeRecord) => {
-      devRef.current = false;
-      modal.confirm({
-        title: t('pages.nodes.updateConfirmTitle', { count: 1 }),
-        content: (
-          <UpdateChannelChoice
-            onChange={(v) => {
-              devRef.current = v;
-            }}
-          />
-        ),
-        okText: t('update'),
-        cancelText: t('cancel'),
-        onOk: () => runUpdate([node.id], devRef.current),
-      });
-    },
-    [modal, t, runUpdate],
-  );
-
-  const onUpdateSelected = useCallback(() => {
-    const eligible = nodes
-      .filter((n) => selectedIds.includes(n.id) && n.enable && n.status === 'online')
-      .map((n) => n.id);
-    if (eligible.length === 0) {
-      messageApi.warning(t('pages.nodes.toasts.updateNoneEligible'));
-      return;
-    }
-    devRef.current = false;
-    modal.confirm({
-      title: t('pages.nodes.updateConfirmTitle', { count: eligible.length }),
-      content: (
-        <UpdateChannelChoice
-          onChange={(v) => {
-            devRef.current = v;
-          }}
-        />
-      ),
-      okText: t('update'),
-      cancelText: t('cancel'),
-      onOk: () => runUpdate(eligible, devRef.current),
-    });
-  }, [modal, t, nodes, selectedIds, runUpdate, messageApi]);
 
   const pageClass = useMemo(() => {
     const classes = ['nodes-page'];
@@ -363,17 +331,14 @@ export default function NodesPage() {
                       nodes={nodes}
                       loading={loading}
                       isMobile={isMobile}
-                      latestVersion={latestVersion}
-                      selectedIds={selectedIds}
-                      onSelectionChange={setSelectedIds}
                       onAdd={onAdd}
                       onMtls={() => setMtlsOpen(true)}
                       onEdit={onEdit}
                       onDelete={onDelete}
                       onProbe={onProbe}
                       onToggleEnable={onToggleEnable}
-                      onUpdateNode={onUpdateNode}
-                      onUpdateSelected={onUpdateSelected}
+                      onForkUpdate={onForkUpdate}
+                      updatingIds={updatingIds}
                     />
                   </Col>
                 </Row>

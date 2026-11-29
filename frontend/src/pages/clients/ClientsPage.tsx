@@ -96,7 +96,7 @@ const BulkAttachInboundsModal = lazy(() => import('./BulkAttachInboundsModal'));
 const BulkDetachInboundsModal = lazy(() => import('./BulkDetachInboundsModal'));
 const TextModal = lazy(() => import('@/components/feedback/TextModal'));
 const PromptModal = lazy(() => import('@/components/feedback/PromptModal'));
-import { ClientInboundChips, ClientRowActions } from './RowCells';
+import { ClientInboundChips, ClientNodeChips, ClientRowActions } from './RowCells';
 import { emptyFilters, activeFilterCount } from './filters';
 import type { ClientFilters } from './filters';
 import './ClientsPage.css';
@@ -386,6 +386,8 @@ export default function ClientsPage() {
   // Node list for the Nodes filter; the section only renders when the panel
   // actually manages nodes (#4997).
   const { nodes } = useNodesQuery();
+  const nodesById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+  const showClientNodes = nodes.length > 0 || inbounds.some((inbound) => inbound.nodeId != null);
   // Tunnel configs advertise these Hosts, so an empty list must mean "no hosts"
   // and not "not loaded yet" — the page gate waits for it.
   const {
@@ -1205,6 +1207,22 @@ export default function ClientsPage() {
           );
         },
       },
+      ...(showClientNodes
+        ? [
+            {
+              title: t('pages.inbounds.node'),
+              key: 'nodes',
+              width: 155,
+              render: (_value: unknown, record: ClientRecord) => (
+                <ClientNodeChips
+                  ids={record.inboundIds || EMPTY_INBOUND_IDS}
+                  inboundsById={inboundsById}
+                  nodesById={nodesById}
+                />
+              ),
+            },
+          ]
+        : []),
       {
         title: t('pages.clients.traffic'),
         key: 'traffic',
@@ -1262,6 +1280,8 @@ export default function ClientsPage() {
       clientBucket,
       isOnline,
       inboundsById,
+      nodesById,
+      showClientNodes,
       filters,
       allGroups,
       datepicker,
@@ -1922,6 +1942,13 @@ export default function ClientsPage() {
                                     </div>
                                   </div>
                                   <ClientCardComment comment={row.comment} />
+                                  {showClientNodes && !!row.inboundIds?.length && (
+                                    <ClientNodeChips
+                                      ids={row.inboundIds}
+                                      inboundsById={inboundsById}
+                                      nodesById={nodesById}
+                                    />
+                                  )}
                                   <ClientTrafficCell
                                     compact
                                     up={row.traffic?.up}

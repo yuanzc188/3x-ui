@@ -618,13 +618,13 @@ export const sections: readonly Section[] = [
       {
         method: 'GET',
         path: '/panel/api/server/getPanelUpdateInfo',
-        summary: 'Check whether a newer 3x-ui release is available on GitHub.',
+        summary: 'Return the installed panel version.',
       },
       {
         method: 'GET',
         path: '/panel/api/server/getUpdateStatus',
         summary:
-          'Report the outcome of the most recently launched panel self-update (see POST updatePanel). Compare the returned runId against the one updatePanel returned to tell this run apart from a stale result.',
+          'Report the outcome of the most recent fork update. Match the runId returned by updateForkPanel.',
         responseSchema: 'PanelUpdateStatus',
       },
       {
@@ -725,18 +725,15 @@ export const sections: readonly Section[] = [
       {
         method: 'POST',
         path: '/panel/api/server/updatePanel',
+        summary: 'Upstream self-update is disabled in the K&K fork.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/server/updateForkPanel',
         summary:
-          'Self-update the panel to the latest version. The server restarts on success. Bearer-token callers need admin or node-admin scope.',
-        params: [
-          {
-            name: 'dev',
-            in: 'body (form)',
-            type: 'boolean',
-            desc: "Override this run's channel. Omit to use the panel's configured channel.",
-            optional: true,
-          },
-        ],
-        response: '{\n  "success": true,\n  "obj": {\n    "runId": "1735689600123456789"\n  }\n}',
+          'Start a detached update to a numbered release from the K&K fork. Requires an admin or node-admin token for bearer-token callers. A result without runId means the installed revision is already current.',
+        response:
+          '{\n  "success": true,\n  "obj": { "tag": "v3.11.0-fw3", "runId": "1735689600123456789" }\n}',
       },
       {
         method: 'POST',
@@ -1959,10 +1956,18 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/nodes/updatePanel',
         summary:
-          'Trigger the official panel self-updater on each given node (downloads the latest release and restarts). Only enabled, online nodes are updated; offline/disabled ones are reported as skipped. Set "dev": true to move the nodes to the rolling per-commit dev channel instead of the latest stable release. Returns a per-node result list.',
-        body: '{\n  "ids": [1, 2, 3],\n  "dev": false\n}',
+          'Ask each enabled, online node to update from the K&K fork. The body accepts 1–32 unique node IDs. Each result identifies the target release and, if an update started, its run ID.',
+        body: '{\n  "ids": [1, 2]\n}',
         response:
-          '{\n  "success": true,\n  "obj": [\n    { "id": 1, "name": "de-1", "ok": true },\n    { "id": 2, "name": "fr-1", "ok": false, "error": "node is offline" }\n  ]\n}',
+          '{\n  "success": true,\n  "obj": [\n    { "id": 1, "name": "de-1", "ok": true, "tag": "v3.11.0-fw3", "runId": "1735689600123456789" },\n    { "id": 2, "name": "fr-1", "ok": false, "error": "node is offline" }\n  ]\n}',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/nodes/forkUpdateStatus/:id',
+        summary:
+          'Read a node’s latest fork update result. Match its runId against the launch result.',
+        params: [{ name: 'id', in: 'path', type: 'number', desc: 'Node ID.' }],
+        responseSchema: 'PanelUpdateStatus',
       },
       {
         method: 'GET',
@@ -2820,7 +2825,7 @@ export const sections: readonly Section[] = [
     id: 'port-forward',
     title: 'Port Forwarding',
     description:
-      'Binds an inbound (by tag) to a SOCKS5/HTTP proxy egress. Rules are the source of truth and are injected into the generated Xray config as outbounds + routing rules (UDP → blackhole, optional domain whitelist, everything else → proxy). Includes proxy health checks and a provider-side expiry date.',
+      'Bind one or more inbounds to a SOCKS5 or HTTP proxy. The rule takes effect on each inbound’s owning panel and supports health checks, a domain whitelist and a provider expiry date.',
     endpoints: [
       {
         method: 'GET',
@@ -2870,6 +2875,86 @@ export const sections: readonly Section[] = [
           "Probe the rule's proxy right now (fetches the configured check URL through it) and return the rule with fresh checkOk / checkIp / checkGeo / checkMs / checkErr.",
         params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Rule id.' }],
         responseSchema: 'ForwardRule',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/forward/pending',
+        summary: 'List remote rule changes awaiting delivery and the most recent errors.',
+        response:
+          '{"success":true,"obj":[{"groupKey":"e34a1399-cd31-46d7-95c8-5f536cf64c81","nodeId":2,"error":"node unavailable"}]}',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/forward/groups/:key',
+        summary: 'Create or replace a rule with several inbound bindings.',
+        description:
+          'Use the same UUID when retrying or editing a group. The response lists any pending remote deliveries. Supply legacyId when converting a single-inbound rule.',
+        params: [
+          { name: 'key', in: 'path', type: 'string', desc: 'Group UUID.' },
+          { name: 'rule', in: 'body (json)', type: 'object', desc: 'Shared proxy settings.' },
+          {
+            name: 'targets',
+            in: 'body (json)',
+            type: 'object[]',
+            desc: 'Up to 128 objects with an inbound id on this panel.',
+          },
+          {
+            name: 'legacyId',
+            in: 'body (json)',
+            type: 'integer',
+            optional: true,
+            desc: 'Single-inbound rule to convert.',
+          },
+        ],
+        body: '{"rule":{"destType":"socks","destAddress":"proxy.example.com","destPort":1080,"enable":true},"targets":[{"id":1},{"id":2}]}',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/forward/groups/:key/delete',
+        summary: 'Delete a group and remove its bindings from owning panels.',
+        params: [{ name: 'key', in: 'path', type: 'string', desc: 'Group UUID.' }],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/forward/groups/:key/enable',
+        summary: 'Enable or disable all bindings in a forward rule group.',
+        params: [
+          { name: 'key', in: 'path', type: 'string', desc: 'Group UUID.' },
+          { name: 'enable', in: 'body (json)', type: 'boolean', desc: 'New enable state.' },
+        ],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/forward/nodeGroup/:key',
+        summary: 'Synchronize a parent-managed forward rule on this node.',
+        description: 'Node synchronization endpoint. An empty targets array removes this copy.',
+        params: [
+          { name: 'key', in: 'path', type: 'string', desc: 'Group UUID.' },
+          { name: 'rule', in: 'body (json)', type: 'object', desc: 'Shared proxy settings.' },
+          {
+            name: 'targets',
+            in: 'body (json)',
+            type: 'object[]',
+            desc: 'Inbound IDs on this node.',
+          },
+          {
+            name: 'inheritedDomains',
+            in: 'body (json)',
+            type: 'string',
+            desc: 'Newline-separated global whitelist from the parent panel.',
+          },
+        ],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/forward/nodeGroup/:key/check/:inboundId',
+        summary: 'Probe a parent-managed rule from the owning node.',
+        params: [
+          { name: 'key', in: 'path', type: 'string', desc: 'Group UUID.' },
+          { name: 'inboundId', in: 'path', type: 'integer', desc: 'Inbound ID on this node.' },
+        ],
+        response:
+          '{"success":true,"obj":{"checkedAt":1780000000000,"checkOk":true,"checkIp":"203.0.113.10","checkMs":45}}',
       },
       {
         method: 'GET',

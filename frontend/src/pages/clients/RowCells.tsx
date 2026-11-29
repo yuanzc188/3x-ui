@@ -13,6 +13,7 @@ import {
 
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import type { InboundOption } from '@/hooks/useClients';
+import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { RENEW_MONTH_OPTIONS } from './renew';
 
 const ICON_BUTTON_STYLE = { fontSize: 16 } as const;
@@ -191,5 +192,48 @@ export const ClientInboundChips = memo(function ClientInboundChips({
         </Popover>
       )}
     </>
+  );
+});
+
+export const ClientNodeChips = memo(function ClientNodeChips({
+  ids,
+  inboundsById,
+  nodesById,
+}: {
+  ids: number[];
+  inboundsById: Record<number, InboundOption>;
+  nodesById: ReadonlyMap<number, NodeRecord>;
+}) {
+  const { t } = useTranslation();
+  const bound = new Map<number | null, string[]>();
+  for (const id of ids) {
+    const inbound = inboundsById[id];
+    if (!inbound) continue;
+    const nodeId = inbound.nodeId ?? null;
+    const labels = bound.get(nodeId) ?? [];
+    labels.push(formatInboundLabel(inbound.tag, inbound.remark));
+    bound.set(nodeId, labels);
+  }
+  if (!bound.size) return <span className="cell-empty">—</span>;
+
+  return (
+    <Space size={2} wrap>
+      {[...bound].map(([id, labels]) => {
+        const node = id == null ? undefined : nodesById.get(id);
+        const name = id == null ? t('pages.inbounds.localPanel') : node?.name || `#${id}`;
+        const color =
+          id == null ? 'default' : !node ? 'orange' : node.status === 'online' ? 'blue' : 'red';
+        return (
+          <Tooltip
+            key={id ?? 'local'}
+            title={[node?.address, ...labels].filter(Boolean).join(' · ')}
+          >
+            <Tag color={color} style={CHIP_STYLE}>
+              {name}
+            </Tag>
+          </Tooltip>
+        );
+      })}
+    </Space>
   );
 });

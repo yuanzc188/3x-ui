@@ -10,7 +10,8 @@
 # 保留 /etc/x-ui 数据库与 bin/ 自定义文件），只把下载源改成本 fork 的 Release，
 # 因为 fork 的 Release 是 prerelease，"latest" 解析不到，所以这里自己解析 tag。
 #
-# 更新：重新执行本脚本即可（面板和 x-ui 菜单里的自更新已去掉，它们会装回上游版本）。
+# 更新：也可重新执行本脚本。主控和节点均安装支持面板更新的二开版后，
+# 可在主控的节点列表直接更新远端面板。
 #
 # 可选环境变量（透传给 install.sh 的无人值守模式）：
 #   XUI_USERNAME XUI_PASSWORD XUI_PANEL_PORT XUI_WEB_BASE_PATH

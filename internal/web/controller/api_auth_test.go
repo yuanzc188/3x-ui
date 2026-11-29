@@ -66,6 +66,12 @@ func newAPIAuthTestEngine(t *testing.T) (*gin.Engine, *APIController) {
 	api.POST("/server/updatePanel", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"reached": true})
 	})
+	api.POST("/server/updateForkPanel", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"reached": true})
+	})
+	api.GET("/server/getUpdateStatus", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"reached": true})
+	})
 	api.POST("/clients/:email/detach", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"reached": true})
 	})
@@ -132,13 +138,19 @@ func TestPanelUpdateRequiresNodeAdminScope(t *testing.T) {
 				t.Fatalf("seed token: %v", err)
 			}
 
-			req := httptest.NewRequest(http.MethodPost, "/panel/api/server/updatePanel", nil)
-			req.Header.Set("Authorization", "Bearer "+plaintext)
-			w := httptest.NewRecorder()
-			engine.ServeHTTP(w, req)
+			for _, route := range []struct{ method, path string }{
+				{http.MethodPost, "/panel/api/server/updatePanel"},
+				{http.MethodPost, "/panel/api/server/updateForkPanel"},
+				{http.MethodGet, "/panel/api/server/getUpdateStatus"},
+			} {
+				req := httptest.NewRequest(route.method, route.path, nil)
+				req.Header.Set("Authorization", "Bearer "+plaintext)
+				w := httptest.NewRecorder()
+				engine.ServeHTTP(w, req)
 
-			if w.Code != tc.wantCode || w.Body.String() != tc.wantBody {
-				t.Fatalf("response = %d %s, want %d %s", w.Code, w.Body.String(), tc.wantCode, tc.wantBody)
+				if w.Code != tc.wantCode || w.Body.String() != tc.wantBody {
+					t.Fatalf("%s: response = %d %s, want %d %s", route.path, w.Code, w.Body.String(), tc.wantCode, tc.wantBody)
+				}
 			}
 		})
 	}
@@ -228,6 +240,7 @@ func TestNodeSyncScopeUsesFullPathPatterns(t *testing.T) {
 		{"reset inbound id parameter", http.MethodPost, "/panel/api/inbounds/42/resetTraffic", http.StatusOK},
 		{"client IP by guid endpoint", http.MethodPost, "/panel/api/clients/clientIpsByGuid", http.StatusOK},
 		{"update panel forbidden", http.MethodPost, "/panel/api/server/updatePanel", http.StatusForbidden},
+		{"fork update forbidden", http.MethodPost, "/panel/api/server/updateForkPanel", http.StatusForbidden},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

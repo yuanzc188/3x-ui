@@ -58,6 +58,7 @@ export const keys = {
   portForward: {
     root: () => ['portForward'] as const,
     list: () => ['portForward', 'list'] as const,
+    pending: () => ['portForward', 'pending'] as const,
     settings: () => ['portForward', 'settings'] as const,
   },
 } as const;

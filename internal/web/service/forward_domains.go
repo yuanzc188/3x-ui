@@ -36,5 +36,8 @@ func effectiveDomains(rule model.ForwardRule, global []string) []string {
 	if own := splitDomains(rule.Domains); len(own) > 0 {
 		return own
 	}
+	if rule.InheritedDomains != nil {
+		return splitDomains(*rule.InheritedDomains)
+	}
 	return global
 }

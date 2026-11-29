@@ -1,5 +1,5 @@
-import { screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { fireEvent, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 
 import NodeList from '@/pages/nodes/NodeList';
 import type { NodeRecord } from '@/schemas/node';
@@ -18,21 +18,22 @@ const failing: NodeRecord = {
   lastError: 'dial tcp 10.0.0.2:2053: i/o timeout',
 };
 
-function renderList(isMobile: boolean) {
+function renderList(
+  isMobile: boolean,
+  nodes = [failing],
+  onForkUpdate: (nodes: NodeRecord[]) => void = noop,
+) {
   renderWithProviders(
     <NodeList
-      nodes={[failing]}
+      nodes={nodes}
       isMobile={isMobile}
-      selectedIds={[]}
-      onSelectionChange={noop}
       onAdd={noop}
       onMtls={noop}
       onEdit={noop}
       onDelete={noop}
       onProbe={noop}
       onToggleEnable={noop}
-      onUpdateNode={noop}
-      onUpdateSelected={noop}
+      onForkUpdate={onForkUpdate}
     />,
   );
 }
@@ -52,5 +53,22 @@ describe('NodeList screen-reader names', () => {
     expect(screen.getByRole('switch', { name: 'Enabled' }).getAttribute('aria-checked')).toBe(
       'true',
     );
+  });
+});
+
+describe('NodeList fork update', () => {
+  it('calls the update handler immediately for the clicked node', () => {
+    const online = { ...failing, id: 2, status: 'online' };
+    const onUpdate = vi.fn();
+    renderList(false, [failing, online], onUpdate);
+
+    const [offlineAction, onlineAction] = screen.getAllByRole('button', {
+      name: 'Update the fork',
+    });
+    expect((offlineAction as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(onlineAction as HTMLButtonElement);
+
+    expect(onUpdate).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ id: 2 })]);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

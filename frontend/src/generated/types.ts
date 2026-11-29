@@ -603,8 +603,12 @@ export interface ForwardRule {
   domains: string;
   enable: boolean;
   expiryTime: number;
+  groupKey?: string;
   id: number;
+  inboundId?: number;
   inboundTag: string;
+  managed?: boolean;
+  nodeId?: number | null;
   password: string;
   remark: string;
   sniffingOff: boolean;

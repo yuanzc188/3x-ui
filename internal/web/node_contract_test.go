@@ -173,6 +173,7 @@ func TestMasterNodeContract(t *testing.T) {
 			node := startContractNode(t)
 			master := node.masterWithToken(t, scope)
 			ctx := context.Background()
+			const forwardKey = "9b1f7e98-624c-492e-a775-1d95da23c6bb"
 
 			cells := []struct {
 				name   string
@@ -185,6 +186,27 @@ func TestMasterNodeContract(t *testing.T) {
 				}, func(t *testing.T) {
 					if got := nodeEmails(t); strings.Join(got, ",") != "c0,c1" {
 						t.Fatalf("node clients = %v, want c0,c1", got)
+					}
+				}},
+				{"Forward rule delivery and probe reach the owning panel", []string{"ApplyForwardGroup", "CheckForwardRule"}, func() error {
+					domains := "domain:example.com"
+					spec := model.ForwardGroupSpec{
+						Rule:    model.ForwardRule{DestType: "socks", DestAddress: "127.0.0.1", DestPort: 1, Enable: true},
+						Targets: []model.ForwardTarget{{Tag: contractTag}}, InheritedDomains: &domains,
+					}
+					if err := master.ApplyForwardGroup(ctx, forwardKey, spec); err != nil {
+						return err
+					}
+					if err := (&service.ForwardService{}).SaveSettings(service.ForwardSettings{CheckUrl: "https://1.1.1.1/"}); err != nil {
+						return err
+					}
+					_, err := master.CheckForwardRule(ctx, forwardKey, contractTag)
+					return err
+				}, func(t *testing.T) {
+					ib, _ := nodeRow(t, contractTag)
+					rule, err := (&service.ForwardService{}).GetGroupTarget(forwardKey, ib.Id)
+					if err != nil || rule.InboundTag != contractTag || rule.CheckedAt == 0 || rule.CheckOK {
+						t.Fatalf("forward rule and probe did not reach the node: %+v, %v", rule, err)
 					}
 				}},
 				{"UpdateInbound applies remark, clients and enable", []string{"UpdateInbound", "AddUser", "RemoveUser", "ReconcileInbound"}, func() error {
@@ -365,6 +387,7 @@ var remoteMethodsOutsideContract = map[string]string{
 	"ForgetPushedInbound":   "local fingerprint bookkeeping",
 	"ForgetInbound":         "local bookkeeping for an inbound the node no longer has",
 	"UpdatePanel":           "replaces the node binary; node-sync is denied it on purpose (#6201)",
+	"GetForkUpdateStatus":   "node-admin-only update status",
 }
 
 // A Remote method with no cell is how activeInbounds and bulkResetTraffic

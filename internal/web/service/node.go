@@ -933,12 +933,14 @@ type NodeUpdateResult struct {
 	Name  string `json:"name"`
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
+	Tag   string `json:"tag,omitempty"`
+	RunID string `json:"runId,omitempty"`
 }
 
-// UpdatePanels triggers the official self-updater on each given node. Only
+// UpdatePanels triggers the fork updater on each given node. Only
 // enabled, online nodes are eligible — an offline node can't be reached, so it
 // is reported as skipped rather than silently dropped.
-func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, error) {
+func (s *NodeService) UpdatePanels(ctx context.Context, ids []int) ([]NodeUpdateResult, error) {
 	mgr := runtime.GetManager()
 	if mgr == nil {
 		return nil, fmt.Errorf("runtime manager unavailable")
@@ -961,13 +963,13 @@ func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, err
 				res.Error = remoteErr.Error()
 				break
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			updErr := remote.UpdatePanel(ctx, dev)
-			cancel()
+			launch, updErr := remote.UpdatePanel(ctx)
 			if updErr != nil {
 				res.Error = updErr.Error()
 			} else {
 				res.OK = true
+				res.Tag = launch.Tag
+				res.RunID = launch.RunID
 			}
 		}
 		return res
@@ -978,6 +980,26 @@ func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, err
 		}
 	}
 	return results, nil
+}
+
+func (s *NodeService) GetForkUpdateStatus(ctx context.Context, id int) (*runtime.ForkUpdateStatus, error) {
+	mgr := runtime.GetManager()
+	if mgr == nil {
+		return nil, fmt.Errorf("runtime manager unavailable")
+	}
+	n, err := s.GetById(id)
+	if err != nil {
+		return nil, err
+	}
+	if n == nil || !n.Enable {
+		return nil, fmt.Errorf("node is unavailable")
+	}
+	// Heartbeats may say offline while the node is restarting.
+	remote, err := mgr.RemoteFor(n)
+	if err != nil {
+		return nil, err
+	}
+	return remote.GetForkUpdateStatus(ctx)
 }
 
 func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {

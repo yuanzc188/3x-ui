@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { render } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
@@ -9,15 +9,15 @@ import type { NodeRecord } from '@/schemas/node';
 
 import { makeTestQueryClient } from './test-utils';
 
-const updateChecks = vi.hoisted(() => ({ count: 0 }));
+const tableRenders = vi.hoisted(() => ({ count: 0 }));
 
-vi.mock('@/lib/panel-version', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/panel-version')>();
+vi.mock('antd', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('antd')>();
   return {
     ...actual,
-    isPanelUpdateAvailable: (...args: Parameters<typeof actual.isPanelUpdateAvailable>) => {
-      updateChecks.count++;
-      return actual.isPanelUpdateAvailable(...args);
+    Table: (props: ComponentProps<typeof actual.Table>) => {
+      tableRenders.count++;
+      return <actual.Table {...props} />;
     },
   };
 });
@@ -45,24 +45,20 @@ describe('NodeList re-render', () => {
     const props = {
       nodes,
       isMobile: false,
-      latestVersion: '3.0.1',
-      selectedIds: [] as number[],
-      onSelectionChange: noop,
       onAdd: noop,
       onMtls: noop,
       onEdit: noop,
       onDelete: noop,
       onProbe: noop,
       onToggleEnable: noop,
-      onUpdateNode: noop,
-      onUpdateSelected: noop,
+      onForkUpdate: noop,
     };
     const view = render(<NodeList {...props} />, { wrapper });
-    expect(updateChecks.count).toBeGreaterThan(0);
+    expect(tableRenders.count).toBeGreaterThan(0);
 
-    updateChecks.count = 0;
+    tableRenders.count = 0;
     view.rerender(<NodeList {...props} />);
 
-    expect(updateChecks.count).toBe(0);
+    expect(tableRenders.count).toBe(0);
   });
 });

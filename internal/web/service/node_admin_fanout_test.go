@@ -122,11 +122,13 @@ func TestUpdatePanelsReachesNodesConcurrently(t *testing.T) {
 	for i := range 3 {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, r.Body)
-			if strings.HasSuffix(r.URL.Path, "server/updatePanel") {
-				_ = gate.hold(r.Context())
+			if r.Method != http.MethodPost || r.URL.Path != "/panel/api/server/updateForkPanel" {
+				http.NotFound(w, r)
+				return
 			}
+			_ = gate.hold(r.Context())
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"success":true}`))
+			_, _ = w.Write([]byte(`{"success":true,"obj":{"tag":"v3.11.0-fw3","runId":"1735689600123456789"}}`))
 		}))
 		t.Cleanup(srv.Close)
 		host, port, _ := strings.Cut(strings.TrimPrefix(srv.URL, "http://"), ":")
@@ -144,7 +146,7 @@ func TestUpdatePanelsReachesNodesConcurrently(t *testing.T) {
 	var results []NodeUpdateResult
 	go func() {
 		defer close(done)
-		results, _ = (&NodeService{}).UpdatePanels(ids, false)
+		results, _ = (&NodeService{}).UpdatePanels(t.Context(), ids)
 	}()
 	t.Cleanup(func() { gate.open(); <-done })
 	gate.waitAll(t, 3, "UpdatePanels")
@@ -154,7 +156,7 @@ func TestUpdatePanelsReachesNodesConcurrently(t *testing.T) {
 		t.Fatalf("UpdatePanels returned %d results for %d nodes", len(results), len(ids))
 	}
 	for i, res := range results {
-		if res.Id != ids[i] || !res.OK {
+		if res.Id != ids[i] || !res.OK || res.Tag != "v3.11.0-fw3" || res.RunID != "1735689600123456789" {
 			t.Fatalf("UpdatePanels result %d = %+v, want node %d updated, in request order", i, res, ids[i])
 		}
 	}

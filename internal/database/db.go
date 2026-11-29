@@ -88,6 +88,7 @@ func allModels() []any {
 		&model.SubBalancer{},
 		&model.TuicTrafficReceipt{},
 		&model.ForwardRule{},
+		&model.ForwardDelivery{},
 	}
 }
 

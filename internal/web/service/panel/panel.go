@@ -2,7 +2,9 @@ package panel
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +23,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/version"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
+	webruntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
@@ -41,8 +44,6 @@ type PanelUpdateInfo struct {
 }
 
 const (
-	panelUpdaterURL      = "https://raw.githubusercontent.com/MHSanaei/3x-ui/main/update.sh"
-	maxPanelUpdaterBytes = 2 << 20
 	maxPanelReleaseBytes = 2 << 20
 	// devReleaseTag is the fixed-tag rolling pre-release the CI force-moves to the
 	// newest main commit; the dev update channel installs from it.
@@ -70,28 +71,8 @@ type PanelUpdateStatus struct {
 
 var releaseCommitRegex = regexp.MustCompile(`(?i)commit=([0-9a-f]{7,40})`)
 
-// updateMu guards updateRunning/updateStarted/updateRunID/updatePID, which
-// stop a second self-update from launching while one is still in flight (two
-// concurrent update.sh runs would race each other extracting the release
-// tarball and swapping the service unit). A slot is released as soon as the
-// in-flight run's own status file reports success or failure -- checked
-// against updateRunID so a stale file from an even earlier run can't be
-// mistaken for this one finishing -- so a fast failure doesn't lock out a
-// retry.
-//
-// For a run that never reaches a terminal state at all, staleness is judged
-// primarily by whether the process we actually launched is still alive
-// (updatePID, via processAlive), not by wall-clock time alone: update.sh
-// runs install_base() (a package-manager update+install) before anything
-// else, plus several downloads, which can legitimately run past a short
-// fixed timeout on a slow or throttled host without anything being wrong.
-// updateStaleAfter/updatePID together are only a fallback for the systemd-run
-// launch path, where the process we can observe (systemd-run itself) has
-// already exited by the time startUpdate returns and the actual update.sh
-// unit's PID is never recorded -- for that path this is still a pure
-// wall-clock heuristic. updateHardCeiling is an absolute backstop so a
-// genuinely wedged run (alive but hung forever) can never lock out retries
-// permanently, even on the PID-tracked path.
+// The mutex protects job submission. The script's file lock also prevents
+// overlapping runs when the panel restarts and this in-memory slot is lost.
 var (
 	updateMu      sync.Mutex
 	updateRunning bool
@@ -179,22 +160,8 @@ func getDevUpdateInfo() (*PanelUpdateInfo, error) {
 	}, nil
 }
 
-// StartUpdate starts the official updater using this panel's own channel
-// setting. Returns the run ID to pass to GetUpdateStatus so the caller can
-// tell this run's result apart from a stale one.
-func (s *PanelService) StartUpdate() (int64, error) {
-	return s.startUpdate(devChannelActive())
-}
-
-// StartUpdateChannel runs the updater against an explicitly chosen channel,
-// overriding the local dev-channel setting. Used by the master node updater so
-// a node can be moved to the dev channel from the central panel.
-func (s *PanelService) StartUpdateChannel(dev bool) (int64, error) {
-	return s.startUpdate(dev)
-}
-
 // GetUpdateStatus reports the outcome of the most recently launched panel
-// self-update, as recorded by update.sh's EXIT trap (see the script for why
+// self-update, as recorded by the updater's EXIT trap (see the script for why
 // that covers every exit path, not just the happy one). This is a best-effort
 // side channel: a missing or unreadable status file reads as "pending"
 // rather than an error, since the update itself is what matters, not this
@@ -214,10 +181,22 @@ func (s *PanelService) GetUpdateStatus() *PanelUpdateStatus {
 	return &status
 }
 
-func (s *PanelService) startUpdate(useDev bool) (int64, error) {
+//go:embed fork-update.sh
+var forkUpdaterScript string
+
+func (s *PanelService) StartForkUpdate(ctx context.Context) (*webruntime.ForkUpdateLaunch, error) {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		return nil, fmt.Errorf("panel updates require a Linux installation running as root")
+	}
+
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		return nil, fmt.Errorf("bash is required to run the panel updater: %w", err)
+	}
+
 	runID := time.Now().UnixNano()
 	if !acquireUpdateSlot(runID) {
-		return 0, fmt.Errorf("a panel update is already in progress")
+		return nil, fmt.Errorf("a panel update is already in progress")
 	}
 	launched := false
 	defer func() {
@@ -226,88 +205,92 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 		}
 	}()
 
-	if runtime.GOOS != "linux" {
-		return 0, fmt.Errorf("panel web update is supported only on Linux installations")
-	}
-
-	bash, err := exec.LookPath("bash")
+	tag, archive, current, err := findForkUpdate(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("bash is required to run the panel updater: %w", err)
+		return nil, err
 	}
-
-	scriptPath, err := downloadPanelUpdater()
+	if current {
+		return &webruntime.ForkUpdateLaunch{Tag: tag}, nil
+	}
+	exe, err := os.Executable()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-
-	statusFile := config.GetUpdateStatusFilePath()
-
-	mainFolder, serviceFolder := resolveUpdateFolders()
-	updateTag := ""
-	if useDev {
-		updateTag = devReleaseTag
+	exe, err = filepath.EvalSymlinks(exe)
+	if err != nil || filepath.Base(exe) != "x-ui" {
+		return nil, fmt.Errorf("panel updater could not identify the installed x-ui binary")
 	}
-	updateScript := fmt.Sprintf("set -e; trap 'rm -f %s' EXIT; %s %s", shellQuote(scriptPath), shellQuote(bash), shellQuote(scriptPath))
-	runIDEnv := "XUI_UPDATE_RUN_ID=" + strconv.FormatInt(runID, 10)
-	statusFileEnv := "XUI_UPDATE_STATUS_FILE=" + statusFile
-	// update.sh sends its curl downloads through the panel egress bridge. With socks5h the
-	// proxy resolves GitHub's hostnames, since this server's own DNS may be filtered.
-	egressEnv := "XUI_UPDATE_PROXY=" + strings.Replace((&service.SettingService{}).PanelEgressProxyURL(), "socks5://", "socks5h://", 1)
-	proxyEnv := updateProxyEnvVars()
-
-	if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
-		unitName := fmt.Sprintf("x-ui-web-update-%d", time.Now().Unix())
-		args := []string{
-			"--unit", unitName,
-			"--setenv", "XUI_MAIN_FOLDER=" + mainFolder,
-			"--setenv", "XUI_SERVICE=" + serviceFolder,
-			"--setenv", "XUI_UPDATE_TAG=" + updateTag,
-			"--setenv", runIDEnv,
-			"--setenv", statusFileEnv,
-			"--setenv", egressEnv,
-		}
-		for _, kv := range proxyEnv {
-			args = append(args, "--setenv", kv)
-		}
-		args = append(args, bash, "-lc", updateScript)
-		cmd := exec.CommandContext(context.Background(), systemdRun, args...)
-		out, err := cmd.CombinedOutput()
+	main := filepath.Dir(exe)
+	binDir, err := filepath.Abs(config.GetBinFolderPath())
+	if err != nil {
+		return nil, err
+	}
+	statusFile, err := filepath.Abs(config.GetUpdateStatusFilePath())
+	if err != nil {
+		return nil, err
+	}
+	var dbPath string
+	if config.GetDBKind() == "sqlite" {
+		dbPath, err = filepath.EvalSymlinks(config.GetDBPath())
 		if err != nil {
-			output := strings.TrimSpace(string(out))
-			if !strings.Contains(output, "System has not been booted with systemd") &&
-				!strings.Contains(output, "Failed to connect to bus") {
-				_ = os.Remove(scriptPath)
-				return 0, fmt.Errorf("failed to start panel update job: %w: %s", err, output)
-			}
-			logger.Warning("systemd-run is unavailable, falling back to detached update process:", output)
-		} else {
-			logger.Infof("started panel update job via systemd-run unit %s", unitName)
-			launched = true
-			return runID, nil
+			return nil, fmt.Errorf("resolve SQLite database: %w", err)
+		}
+		dbPath, err = filepath.Abs(dbPath)
+		if err != nil {
+			return nil, err
 		}
 	}
 
-	cmd := exec.CommandContext(context.Background(), bash, "-lc", updateScript)
-	cmd.Env = append(os.Environ(),
-		"XUI_MAIN_FOLDER="+mainFolder,
-		"XUI_SERVICE="+serviceFolder,
-		"XUI_UPDATE_TAG="+updateTag,
-		runIDEnv,
-		statusFileEnv,
-		egressEnv,
-	)
-	setDetachedProcess(cmd)
-	if err := cmd.Start(); err != nil {
-		_ = os.Remove(scriptPath)
-		return 0, fmt.Errorf("failed to start panel update job: %w", err)
+	scriptPath, err := writeForkUpdater(filepath.Dir(statusFile))
+	if err != nil {
+		return nil, err
 	}
-	if err := cmd.Process.Release(); err != nil {
-		logger.Warning("failed to release panel update process:", err)
+	defer func() {
+		if !launched {
+			_ = os.Remove(scriptPath)
+		}
+	}()
+
+	run := strconv.FormatInt(runID, 10)
+	proxy := strings.Replace((&service.SettingService{}).PanelEgressProxyURL(), "socks5://", "socks5h://", 1)
+	args := []string{bash, scriptPath, main, binDir, dbPath, statusFile, run, tag, archive, proxy}
+	switch _, err := os.Stat("/run/systemd/system"); {
+	case err == nil:
+		unitName := "x-ui-fork-update-" + run
+		systemdArgs := append([]string{"--unit", unitName, "/usr/bin/env"}, updateProxyEnvVars()...)
+		systemdArgs = append(systemdArgs, args...)
+		out, err := exec.CommandContext(ctx, "systemd-run", systemdArgs...).CombinedOutput()
+		if err != nil {
+			return nil, fmt.Errorf("start fork update job: %w: %s", err, strings.TrimSpace(string(out)))
+		}
+		logger.Infof("started fork update job via systemd-run unit %s", unitName)
+	case errors.Is(err, os.ErrNotExist):
+		cmd := exec.Command(args[0], args[1:]...)
+		setDetachedProcess(cmd)
+		if err := cmd.Start(); err != nil {
+			return nil, fmt.Errorf("start fork update job: %w", err)
+		}
+		logger.Infof("started fork update job with pid %d", cmd.Process.Pid)
+		recordUpdatePID(cmd.Process.Pid)
+		go func() { _ = cmd.Wait() }()
+	default:
+		return nil, fmt.Errorf("detect service manager: %w", err)
 	}
-	logger.Infof("started panel update job with pid %d", cmd.Process.Pid)
-	recordUpdatePID(cmd.Process.Pid)
 	launched = true
-	return runID, nil
+	return &webruntime.ForkUpdateLaunch{Tag: tag, RunID: run}, nil
+}
+
+func writeForkUpdater(dir string) (string, error) {
+	file, err := os.CreateTemp(dir, ".fork-update-*.sh")
+	if err != nil {
+		return "", err
+	}
+	_, writeErr := file.WriteString(forkUpdaterScript)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		_ = os.Remove(file.Name())
+		return "", fmt.Errorf("write panel updater: %w", err)
+	}
+	return file.Name(), nil
 }
 
 // updateProxyEnvVars forwards ambient proxy env vars to systemd-run's child,
@@ -352,12 +335,8 @@ func acquireUpdateSlot(runID int64) bool {
 	return true
 }
 
-// recordUpdatePID notes the PID of the detached update.sh process the
-// current slot is tracking, so a later acquireUpdateSlot call can check
-// whether it is actually still running instead of only how long ago it
-// started. Only reachable for the detached-fallback launch path -- the
-// systemd-run path never learns update.sh's own PID, since the process it
-// directly observes (systemd-run) has already exited by the time it returns.
+// recordUpdatePID records the detached process when there is no transient
+// systemd service to run the updater.
 func recordUpdatePID(pid int) {
 	updateMu.Lock()
 	updatePID = pid
@@ -376,51 +355,6 @@ func releaseUpdateSlot() {
 	updateMu.Lock()
 	updateRunning = false
 	updateMu.Unlock()
-}
-
-func downloadPanelUpdater() (string, error) {
-	client := (&service.SettingService{}).NewProxiedHTTPClient(15 * time.Second)
-	req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, panelUpdaterURL, nil)
-	if reqErr != nil {
-		return "", fmt.Errorf("download panel updater: %w", reqErr)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("download panel updater: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download panel updater: unexpected HTTP %d", resp.StatusCode)
-	}
-
-	file, err := os.CreateTemp("", "3x-ui-update-*.sh")
-	if err != nil {
-		return "", err
-	}
-	path := file.Name()
-	ok := false
-	defer func() {
-		_ = file.Close()
-		if !ok {
-			_ = os.Remove(path)
-		}
-	}()
-
-	n, err := io.Copy(file, io.LimitReader(resp.Body, maxPanelUpdaterBytes+1))
-	if err != nil {
-		return "", fmt.Errorf("write panel updater: %w", err)
-	}
-	if n == 0 {
-		return "", fmt.Errorf("panel updater download is empty")
-	}
-	if n > maxPanelUpdaterBytes {
-		return "", fmt.Errorf("panel updater exceeds %d bytes", maxPanelUpdaterBytes)
-	}
-	if err := file.Chmod(0o700); err != nil {
-		return "", err
-	}
-	ok = true
-	return path, nil
 }
 
 func fetchLatestPanelVersion() (string, error) {
@@ -508,24 +442,6 @@ func commitsEqual(a, b string) bool {
 		a, b = b, a
 	}
 	return strings.HasPrefix(b, a)
-}
-
-func resolveUpdateFolders() (string, string) {
-	mainFolder := os.Getenv("XUI_MAIN_FOLDER")
-	if mainFolder == "" {
-		if exePath, err := os.Executable(); err == nil {
-			mainFolder = filepath.Dir(exePath)
-		}
-	}
-	if mainFolder == "" {
-		mainFolder = "/usr/local/x-ui"
-	}
-
-	serviceFolder := os.Getenv("XUI_SERVICE")
-	if serviceFolder == "" {
-		serviceFolder = "/etc/systemd/system"
-	}
-	return mainFolder, serviceFolder
 }
 
 func isNewerVersion(latest string, current string) bool {

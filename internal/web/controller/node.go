@@ -41,6 +41,7 @@ func (a *NodeController) initRouter(g *gin.RouterGroup) {
 	g.POST("/inbounds", a.inbounds)
 	g.POST("/probe/:id", a.probe)
 	g.POST("/updatePanel", a.updatePanel)
+	g.GET("/forkUpdateStatus/:id", a.forkUpdateStatus)
 	g.GET("/history/:id/:metric/:bucket", a.history)
 	g.POST("/mtls/ca", a.mtlsCa)
 	g.POST("/mtls/trustCA", a.setMtlsTrustCA)
@@ -333,7 +334,25 @@ func (a *NodeController) probe(c *gin.Context) {
 }
 
 func (a *NodeController) updatePanel(c *gin.Context) {
-	jsonMsg(c, I18nWeb(c, "pages.nodes.updatePanel"), errForkSelfUpdate)
+	var req struct {
+		IDs []int `json:"ids" binding:"required,min=1,max=32,unique,dive,gt=0"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.updatePanel"), err)
+		return
+	}
+	results, err := a.nodeService.UpdatePanels(c.Request.Context(), req.IDs)
+	jsonObj(c, results, err)
+}
+
+func (a *NodeController) forkUpdateStatus(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		jsonMsg(c, I18nWeb(c, "get"), errors.New("invalid node ID"))
+		return
+	}
+	status, err := a.nodeService.GetForkUpdateStatus(c.Request.Context(), id)
+	jsonObj(c, status, err)
 }
 
 func (a *NodeController) history(c *gin.Context) {

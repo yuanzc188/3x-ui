@@ -1,24 +1,26 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Card, ConfigProvider, Layout, Space } from 'antd';
+import { Alert, Button, Card, ConfigProvider, Layout, Space } from 'antd';
 import { PlusOutlined, SettingOutlined } from '@ant-design/icons';
 
 import { useTheme } from '@/hooks/useTheme';
+import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import AppSidebar from '@/layouts/AppSidebar';
 import { usePortForward } from './usePortForward';
 import ForwardList from './list/ForwardList';
 import ForwardFormModal from './form/ForwardFormModal';
 import ForwardSettingsModal from './form/ForwardSettingsModal';
-import type { ForwardRule } from './types';
+import type { ForwardGroup } from './types';
 
 export default function PortForwardPage() {
   const { t } = useTranslation();
   const { isDark, isUltra, antdThemeConfig } = useTheme();
-  const { rules, loading, settings, save, remove, setEnable, checkNow, saveSettings } =
+  const { rules, pending, loading, settings, save, remove, setEnable, checkNow, saveSettings } =
     usePortForward();
+  const { nodes } = useNodesQuery();
   const [modalOpen, setModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [editing, setEditing] = useState<ForwardRule | null>(null);
+  const [editing, setEditing] = useState<ForwardGroup | null>(null);
 
   const pageClass = useMemo(() => {
     const classes = ['port-forward-page'];
@@ -31,7 +33,7 @@ export default function PortForwardPage() {
     setEditing(null);
     setModalOpen(true);
   };
-  const openEdit = (rule: ForwardRule) => {
+  const openEdit = (rule: ForwardGroup) => {
     setEditing(rule);
     setModalOpen(true);
   };
@@ -59,18 +61,34 @@ export default function PortForwardPage() {
                 </Space>
               }
             >
+              {pending.length > 0 && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  title={t('pages.portForward.pendingSync')}
+                  description={pending.map((item) => (
+                    <div key={`${item.groupKey}-${item.nodeId}`}>
+                      {nodes.find((node) => node.id === item.nodeId)?.name ?? `#${item.nodeId}`}
+                      {item.error && ` · ${item.error}`}
+                    </div>
+                  ))}
+                  style={{ marginBottom: 12 }}
+                />
+              )}
               <ForwardList
                 rules={rules}
+                nodes={nodes}
                 loading={loading}
                 onEdit={openEdit}
-                onDelete={(id) => remove(id)}
-                onToggle={(id, enable) => setEnable(id, enable)}
+                onDelete={remove}
+                onToggle={setEnable}
                 onCheck={checkNow}
               />
               <ForwardFormModal
                 open={modalOpen}
                 editing={editing}
                 rules={rules}
+                nodes={nodes}
                 onCancel={() => setModalOpen(false)}
                 onSave={save}
               />

@@ -5,18 +5,26 @@ import type { ColumnsType } from 'antd/es/table';
 import { ReloadOutlined, WarningOutlined } from '@ant-design/icons';
 
 import { useInboundOptions } from '@/api/queries/useInboundOptions';
+import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import { IntlUtil } from '@/utils';
-import { expiryLevel, whitelistMode, type ExpiryLevel } from '../helpers';
-import type { ForwardRule } from '../types';
+import {
+  expiryLevel,
+  forwardInboundLabel,
+  groupForwardRules,
+  whitelistMode,
+  type ExpiryLevel,
+} from '../helpers';
+import type { ForwardGroup, ForwardRule } from '../types';
 
 interface Props {
   rules: ForwardRule[];
+  nodes: NodeRecord[];
   loading: boolean;
-  onEdit: (rule: ForwardRule) => void;
-  onDelete: (id: number) => void;
-  onToggle: (id: number, enable: boolean) => void;
-  onCheck: (id: number) => Promise<unknown>;
+  onEdit: (rule: ForwardGroup) => void;
+  onDelete: (rule: ForwardGroup) => void;
+  onToggle: (rule: ForwardGroup, enable: boolean) => void;
+  onCheck: (rule: ForwardGroup) => Promise<unknown>;
 }
 
 const EXPIRY_COLOR: Record<ExpiryLevel, string> = {
@@ -28,6 +36,7 @@ const EXPIRY_COLOR: Record<ExpiryLevel, string> = {
 
 export default function ForwardList({
   rules,
+  nodes,
   loading,
   onEdit,
   onDelete,
@@ -37,20 +46,23 @@ export default function ForwardList({
   const { t } = useTranslation();
   const { datepicker } = useDatepicker();
   const { data: inbounds = [] } = useInboundOptions();
-  const knownTags = useMemo(
-    () => new Set(inbounds.map((ib) => ib.tag).filter(Boolean)),
-    [inbounds],
-  );
+  const byId = useMemo(() => new Map(inbounds.map((ib) => [ib.id, ib])), [inbounds]);
+  const byTag = useMemo(() => new Map(inbounds.map((ib) => [ib.tag, ib])), [inbounds]);
+  const names = useMemo(() => new Map(nodes.map((node) => [node.id, node.name])), [nodes]);
+  const groups = useMemo(() => groupForwardRules(rules), [rules]);
   const [checkingId, setCheckingId] = useState<number | null>(null);
 
-  const runCheck = async (id: number) => {
-    setCheckingId(id);
+  const runCheck = async (rule: ForwardGroup) => {
+    setCheckingId(rule.id);
     try {
-      await onCheck(id);
+      await onCheck(rule);
     } finally {
       setCheckingId(null);
     }
   };
+
+  const nodeName = (id?: number | null) =>
+    id == null ? t('pages.inbounds.localPanel') : names.get(id) || `#${id}`;
 
   const renderHealth = (r: ForwardRule) => {
     if (!r.checkedAt) {
@@ -79,23 +91,34 @@ export default function ForwardList({
     );
   };
 
-  const columns: ColumnsType<ForwardRule> = [
+  const columns: ColumnsType<ForwardGroup> = [
     {
       title: t('pages.portForward.inbound'),
-      dataIndex: 'inboundTag',
-      render: (tag: string, r: ForwardRule) => (
-        <Space size={4} wrap>
-          <span>{tag}</span>
-          {!knownTags.has(tag) && <Tag color="error">{t('pages.portForward.orphanInbound')}</Tag>}
-          {r.sniffingOff && (
-            <Tooltip title={t('pages.portForward.sniffingOffHint')}>
-              <Tag color="warning" icon={<WarningOutlined aria-hidden />}>
-                {t('pages.portForward.sniffingOff')}
-              </Tag>
-            </Tooltip>
-          )}
-        </Space>
-      ),
+      render: (_: unknown, group) =>
+        group.bindings.map((binding) => {
+          const inbound = binding.inboundId
+            ? byId.get(binding.inboundId)
+            : byTag.get(binding.inboundTag);
+          return (
+            <div key={binding.id}>
+              <Space size={4} wrap>
+                <span>
+                  {inbound
+                    ? forwardInboundLabel(inbound, nodeName(inbound.nodeId))
+                    : binding.inboundTag}
+                </span>
+                {!inbound && <Tag color="error">{t('pages.portForward.orphanInbound')}</Tag>}
+                {binding.sniffingOff && (
+                  <Tooltip title={t('pages.portForward.sniffingOffHint')}>
+                    <Tag color="warning" icon={<WarningOutlined aria-hidden />}>
+                      {t('pages.portForward.sniffingOff')}
+                    </Tag>
+                  </Tooltip>
+                )}
+              </Space>
+            </div>
+          );
+        }),
     },
     {
       title: t('pages.portForward.destAddress'),
@@ -113,7 +136,15 @@ export default function ForwardList({
     },
     {
       title: t('pages.portForward.health'),
-      render: (_: unknown, r: ForwardRule) => renderHealth(r),
+      render: (_: unknown, group) => {
+        const byNode = new Map(group.bindings.map((r) => [r.nodeId, r]));
+        if (byNode.size === 1) return renderHealth(group);
+        return [...byNode.values()].map((rule) => (
+          <div key={rule.id}>
+            {nodeName(rule.nodeId)} · {renderHealth(rule)}
+          </div>
+        ));
+      },
     },
     {
       title: t('pages.portForward.expiry'),
@@ -130,18 +161,19 @@ export default function ForwardList({
     {
       title: t('pages.portForward.enable'),
       dataIndex: 'enable',
-      render: (enable: boolean, r: ForwardRule) => (
+      render: (enable: boolean, r: ForwardGroup) => (
         <Switch
           checked={enable}
+          disabled={r.managed}
           aria-label={t('pages.portForward.enable')}
-          onChange={(v) => onToggle(r.id, v)}
+          onChange={(v) => onToggle(r, v)}
         />
       ),
     },
     {
       title: '',
       key: 'actions',
-      render: (_: unknown, r: ForwardRule) => (
+      render: (_: unknown, r: ForwardGroup) => (
         <Space>
           <Tooltip title={t('pages.portForward.checkNow')}>
             <Button
@@ -149,17 +181,23 @@ export default function ForwardList({
               icon={<ReloadOutlined aria-hidden />}
               aria-label={t('pages.portForward.checkNow')}
               loading={checkingId === r.id}
-              onClick={() => runCheck(r.id)}
+              onClick={() => runCheck(r)}
             />
           </Tooltip>
-          <Button size="small" onClick={() => onEdit(r)}>
-            {t('edit')}
-          </Button>
-          <Popconfirm title={t('delete')} onConfirm={() => onDelete(r.id)}>
-            <Button size="small" danger>
-              {t('delete')}
-            </Button>
-          </Popconfirm>
+          {r.managed ? (
+            <Tag>{t('pages.portForward.managedByParent')}</Tag>
+          ) : (
+            <>
+              <Button size="small" onClick={() => onEdit(r)}>
+                {t('edit')}
+              </Button>
+              <Popconfirm title={t('delete')} onConfirm={() => onDelete(r)}>
+                <Button size="small" danger>
+                  {t('delete')}
+                </Button>
+              </Popconfirm>
+            </>
+          )}
         </Space>
       ),
     },
@@ -167,10 +205,10 @@ export default function ForwardList({
 
   return (
     <Table
-      rowKey="id"
+      rowKey={(rule) => rule.groupKey || rule.id}
       loading={loading}
       columns={columns}
-      dataSource={rules}
+      dataSource={groups}
       pagination={false}
       scroll={{ x: true }}
     />

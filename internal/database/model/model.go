@@ -1532,15 +1532,20 @@ type SubBalancer struct {
 // injected into the generated Xray config at build time and never written
 // into the stored xrayTemplateConfig. One rule per inbound (Tag is unique).
 type ForwardRule struct {
-	Id          int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	InboundTag  string `json:"inboundTag" form:"inboundTag" gorm:"unique" validate:"required"`
-	Remark      string `json:"remark" form:"remark"`
-	DestType    string `json:"destType" form:"destType" validate:"required,oneof=socks http"`
-	DestAddress string `json:"destAddress" form:"destAddress" validate:"required"`
-	DestPort    int    `json:"destPort" form:"destPort" validate:"required,min=1,max=65535"`
-	Username    string `json:"username" form:"username"`
-	Password    string `json:"password" form:"password"`
-	Enable      bool   `json:"enable" form:"enable" gorm:"default:true"`
+	Id         int    `json:"id" gorm:"primaryKey;autoIncrement"`
+	InboundTag string `json:"inboundTag" form:"inboundTag" gorm:"unique" validate:"required"`
+	GroupKey   string `json:"groupKey,omitempty" form:"-" gorm:"index"`
+	InboundID  int    `json:"inboundId,omitempty" form:"-" gorm:"uniqueIndex:idx_forward_binding_inbound,where:inbound_id > 0"`
+	NodeID     *int   `json:"nodeId,omitempty" form:"-"`
+	// A node uses its master's list for a synchronized rule, including an empty list.
+	InheritedDomains *string `json:"-" form:"-"`
+	Remark           string  `json:"remark" form:"remark"`
+	DestType         string  `json:"destType" form:"destType" validate:"required,oneof=socks http"`
+	DestAddress      string  `json:"destAddress" form:"destAddress" validate:"required"`
+	DestPort         int     `json:"destPort" form:"destPort" validate:"required,min=1,max=65535"`
+	Username         string  `json:"username" form:"username"`
+	Password         string  `json:"password" form:"password"`
+	Enable           bool    `json:"enable" form:"enable" gorm:"default:true"`
 
 	// Domain whitelist, three states: DomainLimit off = unrestricted;
 	// on with empty Domains = global list; on with Domains = this list only.
@@ -1559,6 +1564,28 @@ type ForwardRule struct {
 	// List-only enrichment: the bound inbound has sniffing disabled, so the
 	// domain whitelist can never match. Never persisted.
 	SniffingOff bool `json:"sniffingOff" gorm:"-"`
+	Managed     bool `json:"managed,omitempty" gorm:"-"`
+}
+
+// ForwardDelivery records a pending replacement or removal on a child panel.
+type ForwardDelivery struct {
+	GroupKey    string `json:"groupKey" gorm:"primaryKey"`
+	NodeID      int    `json:"nodeId" gorm:"primaryKey;autoIncrement:false"`
+	Error       string `json:"error,omitempty"`
+	AttemptedAt int64  `json:"-"`
+}
+
+type ForwardTarget struct {
+	ID  int    `json:"id" validate:"required,gt=0"`
+	Tag string `json:"tag,omitempty"`
+}
+
+// ForwardGroupSpec replaces all the targets of a rule on one panel.
+type ForwardGroupSpec struct {
+	Rule             ForwardRule     `json:"rule" validate:"-"`
+	Targets          []ForwardTarget `json:"targets" validate:"max=128,dive"`
+	InheritedDomains *string         `json:"inheritedDomains,omitempty"`
+	LegacyID         int             `json:"legacyId,omitempty" validate:"gte=0"`
 }
 
 func MergeClientRecord(existing *ClientRecord, incoming *ClientRecord) []ClientMergeConflict {

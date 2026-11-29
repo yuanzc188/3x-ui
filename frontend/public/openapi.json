@@ -2606,11 +2606,24 @@
             "format": "int64",
             "type": "integer"
           },
+          "groupKey": {
+            "type": "string"
+          },
           "id": {
+            "type": "integer"
+          },
+          "inboundId": {
             "type": "integer"
           },
           "inboundTag": {
             "type": "string"
+          },
+          "managed": {
+            "type": "boolean"
+          },
+          "nodeId": {
+            "nullable": true,
+            "type": "integer"
           },
           "password": {
             "type": "string"
@@ -5252,7 +5265,7 @@
     },
     {
       "name": "Port Forwarding",
-      "description": "Binds an inbound (by tag) to a SOCKS5/HTTP proxy egress. Rules are the source of truth and are injected into the generated Xray config as outbounds + routing rules (UDP → blackhole, optional domain whitelist, everything else → proxy). Includes proxy health checks and a provider-side expiry date."
+      "description": "Bind one or more inbounds to a SOCKS5 or HTTP proxy. The rule takes effect on each inbound’s owning panel and supports health checks, a domain whitelist and a provider expiry date."
     },
     {
       "name": "Subscription Balancers",
@@ -7039,7 +7052,7 @@
         "tags": [
           "Server"
         ],
-        "summary": "Check whether a newer 3x-ui release is available on GitHub.",
+        "summary": "Return the installed panel version.",
         "operationId": "get_panel_api_server_getPanelUpdateInfo",
         "responses": {
           "200": {
@@ -7069,7 +7082,7 @@
         "tags": [
           "Server"
         ],
-        "summary": "Report the outcome of the most recently launched panel self-update (see POST updatePanel). Compare the returned runId against the one updatePanel returned to tell this run apart from a stale result.",
+        "summary": "Report the outcome of the most recent fork update. Match the runId returned by updateForkPanel.",
         "operationId": "get_panel_api_server_getUpdateStatus",
         "responses": {
           "200": {
@@ -7620,24 +7633,38 @@
         "tags": [
           "Server"
         ],
-        "summary": "Self-update the panel to the latest version. The server restarts on success. Bearer-token callers need admin or node-admin scope.",
+        "summary": "Upstream self-update is disabled in the K&K fork.",
         "operationId": "post_panel_api_server_updatePanel",
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/x-www-form-urlencoded": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "dev": {
-                    "type": "boolean",
-                    "description": "Override this run's channel. Omit to use the panel's configured channel."
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
                   }
                 }
               }
             }
           }
-        },
+        }
+      }
+    },
+    "/panel/api/server/updateForkPanel": {
+      "post": {
+        "tags": [
+          "Server"
+        ],
+        "summary": "Start a detached update to a numbered release from the K&K fork. Requires an admin or node-admin token for bearer-token callers. A result without runId means the installed revision is already current.",
+        "operationId": "post_panel_api_server_updateForkPanel",
         "responses": {
           "200": {
             "description": "Successful response",
@@ -7658,6 +7685,7 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "tag": "v3.11.0-fw3",
                     "runId": "1735689600123456789"
                   }
                 }
@@ -12546,7 +12574,7 @@
         "tags": [
           "Nodes"
         ],
-        "summary": "Trigger the official panel self-updater on each given node (downloads the latest release and restarts). Only enabled, online nodes are updated; offline/disabled ones are reported as skipped. Set \"dev\": true to move the nodes to the rolling per-commit dev channel instead of the latest stable release. Returns a per-node result list.",
+        "summary": "Ask each enabled, online node to update from the K&K fork. The body accepts 1–32 unique node IDs. Each result identifies the target release and, if an update started, its run ID.",
         "operationId": "post_panel_api_nodes_updatePanel",
         "requestBody": {
           "required": true,
@@ -12558,10 +12586,8 @@
               "example": {
                 "ids": [
                   1,
-                  2,
-                  3
-                ],
-                "dev": false
+                  2
+                ]
               }
             }
           }
@@ -12589,7 +12615,9 @@
                     {
                       "id": 1,
                       "name": "de-1",
-                      "ok": true
+                      "ok": true,
+                      "tag": "v3.11.0-fw3",
+                      "runId": "1735689600123456789"
                     },
                     {
                       "id": 2,
@@ -12598,6 +12626,58 @@
                       "error": "node is offline"
                     }
                   ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/nodes/forkUpdateStatus/{id}": {
+      "get": {
+        "tags": [
+          "Nodes"
+        ],
+        "summary": "Read a node’s latest fork update result. Match its runId against the launch result.",
+        "operationId": "get_panel_api_nodes_forkUpdateStatus_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Node ID.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/PanelUpdateStatus"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "exitCode": 0,
+                    "finishedAt": 1735689612,
+                    "runId": "1735689600123456789",
+                    "state": "success"
+                  }
                 }
               }
             }
@@ -15940,8 +16020,12 @@
                       "domains": "",
                       "enable": false,
                       "expiryTime": 0,
+                      "groupKey": "",
                       "id": 0,
+                      "inboundId": 0,
                       "inboundTag": "",
+                      "managed": false,
+                      "nodeId": null,
                       "password": "",
                       "remark": "",
                       "sniffingOff": false,
@@ -16063,8 +16147,12 @@
                     "domains": "",
                     "enable": false,
                     "expiryTime": 0,
+                    "groupKey": "",
                     "id": 0,
+                    "inboundId": 0,
                     "inboundTag": "",
+                    "managed": false,
+                    "nodeId": null,
                     "password": "",
                     "remark": "",
                     "sniffingOff": false,
@@ -16196,8 +16284,12 @@
                     "domains": "",
                     "enable": false,
                     "expiryTime": 0,
+                    "groupKey": "",
                     "id": 0,
+                    "inboundId": 0,
                     "inboundTag": "",
+                    "managed": false,
+                    "nodeId": null,
                     "password": "",
                     "remark": "",
                     "sniffingOff": false,
@@ -16364,12 +16456,379 @@
                     "domains": "",
                     "enable": false,
                     "expiryTime": 0,
+                    "groupKey": "",
                     "id": 0,
+                    "inboundId": 0,
                     "inboundTag": "",
+                    "managed": false,
+                    "nodeId": null,
                     "password": "",
                     "remark": "",
                     "sniffingOff": false,
                     "username": ""
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/forward/pending": {
+      "get": {
+        "tags": [
+          "Port Forwarding"
+        ],
+        "summary": "List remote rule changes awaiting delivery and the most recent errors.",
+        "operationId": "get_panel_api_forward_pending",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": [
+                    {
+                      "groupKey": "e34a1399-cd31-46d7-95c8-5f536cf64c81",
+                      "nodeId": 2,
+                      "error": "node unavailable"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/forward/groups/{key}": {
+      "post": {
+        "tags": [
+          "Port Forwarding"
+        ],
+        "summary": "Create or replace a rule with several inbound bindings.",
+        "operationId": "post_panel_api_forward_groups_key",
+        "description": "Use the same UUID when retrying or editing a group. The response lists any pending remote deliveries. Supply legacyId when converting a single-inbound rule.",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "description": "Group UUID.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "rule": {
+                    "type": "object",
+                    "description": "Shared proxy settings."
+                  },
+                  "targets": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "description": "Up to 128 objects with an inbound id on this panel."
+                  },
+                  "legacyId": {
+                    "type": "integer",
+                    "description": "Single-inbound rule to convert."
+                  }
+                },
+                "required": [
+                  "rule",
+                  "targets"
+                ]
+              },
+              "example": {
+                "rule": {
+                  "destType": "socks",
+                  "destAddress": "proxy.example.com",
+                  "destPort": 1080,
+                  "enable": true
+                },
+                "targets": [
+                  {
+                    "id": 1
+                  },
+                  {
+                    "id": 2
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/forward/groups/{key}/delete": {
+      "post": {
+        "tags": [
+          "Port Forwarding"
+        ],
+        "summary": "Delete a group and remove its bindings from owning panels.",
+        "operationId": "post_panel_api_forward_groups_key_delete",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "description": "Group UUID.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/forward/groups/{key}/enable": {
+      "post": {
+        "tags": [
+          "Port Forwarding"
+        ],
+        "summary": "Enable or disable all bindings in a forward rule group.",
+        "operationId": "post_panel_api_forward_groups_key_enable",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "description": "Group UUID.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "enable": {
+                    "type": "boolean",
+                    "description": "New enable state."
+                  }
+                },
+                "required": [
+                  "enable"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/forward/nodeGroup/{key}": {
+      "post": {
+        "tags": [
+          "Port Forwarding"
+        ],
+        "summary": "Synchronize a parent-managed forward rule on this node.",
+        "operationId": "post_panel_api_forward_nodeGroup_key",
+        "description": "Node synchronization endpoint. An empty targets array removes this copy.",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "description": "Group UUID.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "rule": {
+                    "type": "object",
+                    "description": "Shared proxy settings."
+                  },
+                  "targets": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "description": "Inbound IDs on this node."
+                  },
+                  "inheritedDomains": {
+                    "type": "string",
+                    "description": "Newline-separated global whitelist from the parent panel."
+                  }
+                },
+                "required": [
+                  "rule",
+                  "targets",
+                  "inheritedDomains"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/forward/nodeGroup/{key}/check/{inboundId}": {
+      "post": {
+        "tags": [
+          "Port Forwarding"
+        ],
+        "summary": "Probe a parent-managed rule from the owning node.",
+        "operationId": "post_panel_api_forward_nodeGroup_key_check_inboundId",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "description": "Group UUID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "inboundId",
+            "in": "path",
+            "required": true,
+            "description": "Inbound ID on this node.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "checkedAt": 1780000000000,
+                    "checkOk": true,
+                    "checkIp": "203.0.113.10",
+                    "checkMs": 45
                   }
                 }
               }

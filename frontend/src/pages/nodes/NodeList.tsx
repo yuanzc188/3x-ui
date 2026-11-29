@@ -23,7 +23,6 @@ import {
 
 import NodeHistoryPanel from './NodeHistoryPanel';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
-import { isPanelUpdateAvailable } from '@/lib/panel-version';
 import { activateOnKey } from '@/utils/a11y';
 import './NodeList.css';
 
@@ -31,21 +30,18 @@ interface NodeListProps {
   nodes: NodeRecord[];
   loading?: boolean;
   isMobile?: boolean;
-  latestVersion?: string;
-  selectedIds: number[];
-  onSelectionChange: (ids: number[]) => void;
   onAdd: () => void;
   onMtls: () => void;
   onEdit: (node: NodeRecord) => void;
   onDelete: (node: NodeRecord) => void;
   onProbe: (node: NodeRecord) => void;
   onToggleEnable: (node: NodeRecord, next: boolean) => void;
-  onUpdateNode: (node: NodeRecord) => void;
-  onUpdateSelected: () => void;
+  onForkUpdate: (nodes: NodeRecord[]) => void;
+  updatingIds?: ReadonlySet<number>;
 }
 
-function isUpdateEligible(n: NodeRecord): boolean {
-  return !!n.enable && n.status === 'online';
+function canUpdate(node: NodeRecord) {
+  return !node.transitive && node.enable && node.status === 'online';
 }
 
 interface NodeRow extends NodeRecord {
@@ -176,17 +172,14 @@ export default function NodeList({
   nodes,
   loading = false,
   isMobile = false,
-  latestVersion = '',
-  selectedIds,
-  onSelectionChange,
   onAdd,
   onMtls,
   onEdit,
   onDelete,
   onProbe,
   onToggleEnable,
-  onUpdateNode,
-  onUpdateSelected,
+  onForkUpdate,
+  updatingIds,
 }: NodeListProps) {
   const { t } = useTranslation();
   const relativeTime = useRelativeTime();
@@ -194,6 +187,23 @@ export default function NodeList({
   const [showAddress, setShowAddress] = useState(false);
   const [statsNode, setStatsNode] = useState<NodeRow | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
+  const [selectedIds, setSelectedIds] = useState<React.Key[]>([]);
+  const selectedForUpdate = useMemo(() => {
+    const ids = new Set(selectedIds);
+    return nodes.filter(
+      (node) => ids.has(node.id) && canUpdate(node) && !updatingIds?.has(node.id),
+    );
+  }, [nodes, selectedIds, updatingIds]);
+  const rowSelection = useMemo(
+    () => ({
+      selectedRowKeys: selectedIds,
+      onChange: setSelectedIds,
+      getCheckboxProps: (node: NodeRow) => ({
+        disabled: !canUpdate(node) || !!updatingIds?.has(node.id),
+      }),
+    }),
+    [selectedIds, updatingIds],
+  );
 
   // Map a direct node's GUID to its display name so a transitive sub-node can show
   // which parent it is reached through (#4983); the master walks one level only.
@@ -253,7 +263,7 @@ export default function NodeList({
       {
         title: t('pages.nodes.actions'),
         align: 'center',
-        width: 190,
+        width: 220,
         render: (_value, record) =>
           record.transitive ? (
             <Tooltip
@@ -277,18 +287,18 @@ export default function NodeList({
                   onClick={() => onProbe(record)}
                 />
               </Tooltip>
-              {isUpdateEligible(record) && (
-                <Tooltip title={t('pages.nodes.updatePanel')}>
-                  <Button
-                    type="text"
-                    size="small"
-                    style={{ fontSize: 16 }}
-                    icon={<CloudDownloadOutlined aria-hidden />}
-                    aria-label={t('pages.nodes.updatePanel')}
-                    onClick={() => onUpdateNode(record)}
-                  />
-                </Tooltip>
-              )}
+              <Tooltip title={t('pages.nodes.forkUpdate')}>
+                <Button
+                  type="text"
+                  size="small"
+                  style={{ fontSize: 16 }}
+                  icon={<CloudDownloadOutlined aria-hidden />}
+                  aria-label={t('pages.nodes.forkUpdate')}
+                  loading={updatingIds?.has(record.id)}
+                  disabled={!canUpdate(record) || updatingIds?.has(record.id)}
+                  onClick={() => onForkUpdate([record])}
+                />
+              </Tooltip>
               <Tooltip title={t('edit')}>
                 <Button
                   type="text"
@@ -433,30 +443,7 @@ export default function NodeList({
         title: t('pages.nodes.panelVersion') || 'Panel version',
         dataIndex: 'panelVersion',
         align: 'center',
-        render: (_value, record) => {
-          const canUpdate =
-            isUpdateEligible(record) &&
-            isPanelUpdateAvailable(latestVersion, record.panelVersion || '');
-          return (
-            <Space size={4}>
-              <span>{record.panelVersion || '-'}</span>
-              {canUpdate && (
-                <Tooltip title={`${t('pages.nodes.updateAvailable')}: ${latestVersion}`}>
-                  <Tag
-                    color="orange"
-                    style={{ margin: 0, cursor: 'pointer' }}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => onUpdateNode(record)}
-                    onKeyDown={activateOnKey(() => onUpdateNode(record))}
-                  >
-                    {t('pages.nodes.updateAvailable')}
-                  </Tag>
-                </Tooltip>
-              )}
-            </Space>
-          );
-        },
+        render: (_value, record) => record.panelVersion || '-',
       },
       {
         title: t('pages.nodes.uptime'),
@@ -537,13 +524,13 @@ export default function NodeList({
       t,
       showAddress,
       relativeTime,
-      latestVersion,
       onToggleEnable,
       onProbe,
       onEdit,
       onDelete,
-      onUpdateNode,
       nameByGuid,
+      onForkUpdate,
+      updatingIds,
     ],
   );
 
@@ -559,18 +546,7 @@ export default function NodeList({
         scroll={{ x: 'max-content' }}
         size="middle"
         rowKey="key"
-        rowSelection={
-          dataSource.length > 1
-            ? {
-                selectedRowKeys: selectedIds,
-                onChange: (keys) =>
-                  onSelectionChange(keys.filter((k) => typeof k === 'number') as number[]),
-                getCheckboxProps: (record) => ({
-                  disabled: !!record.transitive || !isUpdateEligible(record),
-                }),
-              }
-            : undefined
-        }
+        rowSelection={rowSelection}
         locale={{
           emptyText: (
             <div className="card-empty">
@@ -585,7 +561,7 @@ export default function NodeList({
         }}
       />
     ),
-    [dataSource, columns, loading, selectedIds, onSelectionChange, t],
+    [dataSource, columns, loading, rowSelection, t],
   );
 
   return (
@@ -597,9 +573,13 @@ export default function NodeList({
         <Button icon={<SafetyCertificateOutlined aria-hidden />} onClick={onMtls}>
           {t('pages.nodes.mtls.title')}
         </Button>
-        {selectedIds.length > 0 && (
-          <Button icon={<CloudDownloadOutlined aria-hidden />} onClick={onUpdateSelected}>
-            {t('pages.nodes.updateSelected', { count: selectedIds.length })}
+        {!isMobile && (
+          <Button
+            icon={<CloudDownloadOutlined aria-hidden />}
+            disabled={selectedForUpdate.length === 0}
+            onClick={() => onForkUpdate(selectedForUpdate)}
+          >
+            {t('pages.nodes.forkUpdateSelected')}
           </Button>
         )}
       </div>
@@ -682,20 +662,13 @@ export default function NodeList({
                                 ),
                                 onClick: () => onProbe(record),
                               },
-                              ...(isUpdateEligible(record)
-                                ? [
-                                    {
-                                      key: 'update',
-                                      label: (
-                                        <>
-                                          <CloudDownloadOutlined aria-hidden />{' '}
-                                          {t('pages.nodes.updatePanel')}
-                                        </>
-                                      ),
-                                      onClick: () => onUpdateNode(record),
-                                    },
-                                  ]
-                                : []),
+                              {
+                                key: 'fork-update',
+                                icon: <CloudDownloadOutlined aria-hidden />,
+                                label: t('pages.nodes.forkUpdate'),
+                                disabled: !canUpdate(record) || updatingIds?.has(record.id),
+                                onClick: () => onForkUpdate([record]),
+                              },
                               {
                                 key: 'edit',
                                 label: (

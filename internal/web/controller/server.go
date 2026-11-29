@@ -71,6 +71,7 @@ func (a *ServerController) initRouter(g *gin.RouterGroup) {
 	g.POST("/restartXrayService", a.restartXrayService)
 	g.POST("/installXray/:version", a.installXray)
 	g.POST("/updatePanel", a.updatePanel)
+	g.POST("/updateForkPanel", a.updateForkPanel)
 	g.POST("/setUpdateChannel", a.setUpdateChannel)
 	g.POST("/updateGeofile", a.updateGeofile)
 	g.POST("/updateGeofile/:fileName", a.updateGeofile)
@@ -196,7 +197,7 @@ func (a *ServerController) getXrayVersion(c *gin.Context) {
 // errForkSelfUpdate: the stock updater installs upstream's release over this fork.
 var errForkSelfUpdate = errors.New("self-update is disabled in this fork; re-run deploy/fork-install.sh to update")
 
-// getPanelUpdateInfo never reports an update: there is no updater to offer one.
+// getPanelUpdateInfo keeps the legacy dashboard update action hidden.
 func (a *ServerController) getPanelUpdateInfo(c *gin.Context) {
 	jsonObj(c, &panel.PanelUpdateInfo{Channel: "stable", CurrentVersion: config.GetBaseVersion()}, nil)
 }
@@ -208,14 +209,18 @@ func (a *ServerController) installXray(c *gin.Context) {
 	jsonMsg(c, I18nWeb(c, "pages.index.xraySwitchVersionPopover"), err)
 }
 
-// updatePanel refuses: also reached by a master panel's node updater.
+// updatePanel keeps the upstream update route disabled.
 func (a *ServerController) updatePanel(c *gin.Context) {
 	jsonMsg(c, I18nWeb(c, "pages.index.updatePanel"), errForkSelfUpdate)
 }
 
-// getUpdateStatus reports the outcome of the most recently launched panel
-// self-update (see updatePanel). Compare the returned runId against the one
-// updatePanel returned to tell this run's result apart from a stale one.
+func (a *ServerController) updateForkPanel(c *gin.Context) {
+	job, err := a.panelService.StartForkUpdate(c.Request.Context())
+	jsonObj(c, job, err)
+}
+
+// getUpdateStatus reports the outcome of the most recently launched update.
+// The runId identifies the result across the node's restart.
 func (a *ServerController) getUpdateStatus(c *gin.Context) {
 	jsonObj(c, a.panelService.GetUpdateStatus(), nil)
 }

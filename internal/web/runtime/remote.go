@@ -79,6 +79,13 @@ type remoteAPIError struct{ msg string }
 
 func (e *remoteAPIError) Error() string { return "remote: " + e.msg }
 
+type remoteHTTPError struct {
+	status int
+	msg    string
+}
+
+func (e *remoteHTTPError) Error() string { return e.msg }
+
 type Remote struct {
 	node *model.Node
 
@@ -303,9 +310,9 @@ func (r *Remote) do(ctx context.Context, method, path string, body any) (*envelo
 		if msg := bytes.TrimSpace(snippet); len(msg) > 0 {
 			// %q quotes/escapes the untrusted node body so control characters or
 			// newlines in it can't garble or inject into the error/log output.
-			return nil, fmt.Errorf("%s %s: HTTP %d: %q", method, path, resp.StatusCode, msg)
+			return nil, &remoteHTTPError{resp.StatusCode, fmt.Sprintf("%s %s: HTTP %d: %q", method, path, resp.StatusCode, msg)}
 		}
-		return nil, fmt.Errorf("%s %s: HTTP %d", method, path, resp.StatusCode)
+		return nil, &remoteHTTPError{resp.StatusCode, fmt.Sprintf("%s %s: HTTP %d", method, path, resp.StatusCode)}
 	}
 
 	// Fast-fail on an honestly-declared oversize body; the LimitReader below is
@@ -725,17 +732,54 @@ func (r *Remote) RestartXray(ctx context.Context) error {
 	return err
 }
 
-// UpdatePanel asks the node to run its own official self-updater (update.sh)
-// and restart onto the latest release. The node returns as soon as the job is
-// launched; the new version surfaces on the next heartbeat. When dev is true the
-// node is moved to the rolling dev channel instead of the latest stable release.
-func (r *Remote) UpdatePanel(ctx context.Context, dev bool) error {
-	var body any
-	if dev {
-		body = url.Values{"dev": {"true"}}
+type ForkUpdateLaunch struct {
+	Tag   string `json:"tag"`
+	RunID string `json:"runId,omitempty"`
+}
+
+type ForkUpdateStatus struct {
+	RunID      string `json:"runId"`
+	State      string `json:"state"`
+	ExitCode   int    `json:"exitCode"`
+	FinishedAt int64  `json:"finishedAt"`
+}
+
+// UpdatePanel only calls the fork-specific RPC. An upstream panel has no
+// such endpoint, so a mixed-version fleet cannot invoke the stock updater.
+func (r *Remote) UpdatePanel(ctx context.Context) (*ForkUpdateLaunch, error) {
+	env, err := r.do(ctx, http.MethodPost, "panel/api/server/updateForkPanel", nil)
+	if err != nil {
+		var httpErr *remoteHTTPError
+		if errors.As(err, &httpErr) {
+			switch httpErr.status {
+			case http.StatusNotFound, http.StatusMethodNotAllowed:
+				return nil, fmt.Errorf("node must first install a K&K release that supports panel updates")
+			case http.StatusForbidden:
+				return nil, fmt.Errorf("node update requires an admin or node-admin API token")
+			}
+		}
+		return nil, err
 	}
-	_, err := r.do(ctx, http.MethodPost, "panel/api/server/updatePanel", body)
-	return err
+	var launch ForkUpdateLaunch
+	if err := json.Unmarshal(env.Obj, &launch); err != nil {
+		return nil, fmt.Errorf("decode fork update job: %w", err)
+	}
+	if launch.Tag == "" {
+		return nil, fmt.Errorf("node returned no fork release tag")
+	}
+	return &launch, nil
+}
+
+func (r *Remote) GetForkUpdateStatus(ctx context.Context) (*ForkUpdateStatus, error) {
+	env, err := r.do(ctx, http.MethodGet, "panel/api/server/getUpdateStatus", nil)
+	if err != nil {
+		return nil, err
+	}
+	var status ForkUpdateStatus
+	if err := json.Unmarshal(env.Obj, &status); err != nil {
+		return nil, fmt.Errorf("decode fork update status: %w", err)
+	}
+	return &status, nil
 }
 
 // WebCertFiles holds a node's own web TLS certificate and key file paths.
@@ -1032,4 +1076,38 @@ func (r *Remote) FetchClientIpsByGuid(ctx context.Context) (map[string]map[strin
 		}
 	}
 	return out, nil
+}
+
+// ApplyForwardGroup sends inbound IDs in the receiving panel's namespace.
+func (r *Remote) ApplyForwardGroup(ctx context.Context, key string, spec model.ForwardGroupSpec) error {
+	if len(spec.Targets) > 0 {
+		if err := r.refreshRemoteIDs(ctx); err != nil {
+			return err
+		}
+		targets := make([]model.ForwardTarget, 0, len(spec.Targets))
+		for _, target := range spec.Targets {
+			id, err := r.resolveRemoteID(ctx, target.Tag)
+			if err != nil {
+				return err
+			}
+			targets = append(targets, model.ForwardTarget{ID: id})
+		}
+		spec.Targets = targets
+	}
+	_, err := r.do(ctx, http.MethodPost, "panel/api/forward/nodeGroup/"+url.PathEscape(key), spec)
+	return err
+}
+
+func (r *Remote) CheckForwardRule(ctx context.Context, key, tag string) (model.ForwardRule, error) {
+	var result model.ForwardRule
+	id, err := r.resolveRemoteID(ctx, tag)
+	if err != nil {
+		return result, err
+	}
+	path := "panel/api/forward/nodeGroup/" + url.PathEscape(key) + "/check/" + strconv.Itoa(id)
+	env, err := r.do(ctx, http.MethodPost, path, nil)
+	if err != nil {
+		return result, err
+	}
+	return result, json.Unmarshal(env.Obj, &result)
 }

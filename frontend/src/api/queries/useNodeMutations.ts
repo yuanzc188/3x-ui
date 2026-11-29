@@ -13,6 +13,15 @@ export interface NodeUpdateResult {
   name?: string;
   ok: boolean;
   error?: string;
+  runId?: string;
+  tag?: string;
+}
+
+export interface NodeUpdateStatus {
+  runId: string;
+  state: 'pending' | 'success' | 'failed';
+  exitCode: number;
+  finishedAt: number;
 }
 
 export interface RemoteInboundOption {
@@ -70,12 +79,14 @@ export function useNodeMutations() {
   });
 
   const updatePanelsMut = useMutation({
-    mutationFn: ({ ids, dev }: { ids: number[]; dev: boolean }) =>
+    mutationFn: (ids: number[]) =>
       HttpUtil.post<NodeUpdateResult[]>(
         '/panel/api/nodes/updatePanel',
-        { ids, dev },
+        { ids },
         {
           headers: { 'Content-Type': 'application/json' },
+          timeout: 15_000,
+          silent: true,
         },
       ),
     onSuccess: (msg) => {
@@ -89,8 +100,7 @@ export function useNodeMutations() {
     remove: (id: number) => removeMut.mutateAsync(id),
     setEnable: (id: number, enable: boolean) => setEnableMut.mutateAsync({ id, enable }),
     probe: (id: number) => probeMut.mutateAsync(id),
-    updatePanels: (ids: number[], dev: boolean): Promise<Msg<NodeUpdateResult[]>> =>
-      updatePanelsMut.mutateAsync({ ids, dev }),
+    updatePanels: updatePanelsMut.mutateAsync,
     testConnection: async (payload: Partial<NodeRecord>): Promise<Msg<ProbeResult>> => {
       const raw = await HttpUtil.post('/panel/api/nodes/test', payload);
       return parseMsg(raw, ProbeResultSchema, 'nodes/test');
