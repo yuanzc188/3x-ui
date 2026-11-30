@@ -273,19 +273,33 @@ func TestRestartKeepsTheCoreWhenAnotherProcessHoldsANewInboundsPort(t *testing.T
 	}
 	setupConflictDB(t)
 	stopped := isManuallyStopped.Swap(false)
-	pending := pendingXrayRestart.Swap(nil)
-	queued := pendingXraySessionDrop.Swap(false)
+	pending := isNeedXrayRestart.Swap(false)
 	t.Cleanup(func() {
 		isManuallyStopped.Store(stopped)
-		pendingXrayRestart.Store(pending)
-		pendingXraySessionDrop.Store(queued)
+		isNeedXrayRestart.Store(pending)
 	})
 	t.Setenv("XUI_BIN_FOLDER", t.TempDir())
 	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
 	if err := os.WriteFile(xray.GetBinaryPath(), []byte(fakeXrayCore("26.10.21", true)), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	useFreeXrayAPIPort(t)
+	settings := SettingService{}
+	template, err := settings.GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config xray.Config
+	if err := json.Unmarshal([]byte(template), &config); err != nil {
+		t.Fatal(err)
+	}
+	for i := range config.InboundConfigs {
+		if config.InboundConfigs[i].Tag == "api" {
+			config.InboundConfigs[i].Port = freeLoopbackPort(t)
+		}
+	}
+	if err := settings.saveSetting("xrayTemplateConfig", string(mustJSON(t, config))); err != nil {
+		t.Fatal(err)
+	}
 	before := startFakeCore(t)
 
 	// Held the way the core listens on an empty or 0.0.0.0 listen, so every OS refuses a second bind.
