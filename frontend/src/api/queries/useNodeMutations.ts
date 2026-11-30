@@ -17,13 +17,6 @@ export interface NodeUpdateResult {
   tag?: string;
 }
 
-export interface NodeUpdateStatus {
-  runId: string;
-  state: 'pending' | 'success' | 'failed';
-  exitCode: number;
-  finishedAt: number;
-}
-
 export interface RemoteInboundOption {
   tag: string;
   remark?: string;

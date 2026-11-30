@@ -37,7 +37,7 @@ import {
   DownloadOutlined,
   EditOutlined,
   FilterOutlined,
-  HistoryOutlined,
+  FileTextOutlined,
   InfoCircleOutlined,
   LinkOutlined,
   MoreOutlined,
@@ -1261,7 +1261,7 @@ export default function ClientsPage() {
         render: (_v, record) => <Tag color={remainingColor(record)}>{remainingLabel(record)}</Tag>,
       },
       {
-        title: t('pages.clients.duration'),
+        title: t('pages.clients.expiryColumn'),
         key: 'expiryTime',
         width: 130,
         render: (_v, record) => (
@@ -1879,7 +1879,7 @@ export default function ClientsPage() {
                                               key: 'usage',
                                               label: (
                                                 <>
-                                                  <HistoryOutlined aria-hidden />{' '}
+                                                  <FileTextOutlined aria-hidden />{' '}
                                                   {t('pages.clients.usageLog')}
                                                 </>
                                               ),

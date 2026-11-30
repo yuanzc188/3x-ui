@@ -7,6 +7,7 @@ import {
   ArrowUpOutlined,
   AreaChartOutlined,
   BarsOutlined,
+  CloudDownloadOutlined,
   CloudServerOutlined,
   ControlOutlined,
   FileTextOutlined,
@@ -22,6 +23,9 @@ interface OverviewActionBarProps {
   isMobile: boolean;
   accessLogEnable: boolean;
   panelVersion: string;
+  panelUpdateVersion: string;
+  updatingPanel: boolean;
+  onUpdatePanel: () => void;
   onStopXray: () => void;
   onRestartXray: () => void;
   onOpenLogs: () => void;
@@ -53,6 +57,9 @@ export default function OverviewActionBar({
   isMobile,
   accessLogEnable,
   panelVersion,
+  panelUpdateVersion,
+  updatingPanel,
+  onUpdatePanel,
   onStopXray,
   onRestartXray,
   onOpenLogs,
@@ -172,6 +179,18 @@ export default function OverviewActionBar({
       ) : null}
 
       <span className="ov-panel-version ov-mono">{formatPanelVersion(panelVersion)}</span>
+      {panelUpdateVersion && (
+        <Button
+          size={size}
+          color="primary"
+          variant="outlined"
+          icon={<CloudDownloadOutlined aria-hidden />}
+          loading={updatingPanel}
+          onClick={onUpdatePanel}
+        >
+          {t('pages.index.updateToVersion', { version: panelUpdateVersion })}
+        </Button>
+      )}
 
       <div className="ov-bar-actions">
         {actionGroups.map((group, groupIndex) => (

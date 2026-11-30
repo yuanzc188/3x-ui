@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
@@ -197,9 +196,9 @@ func (a *ServerController) getXrayVersion(c *gin.Context) {
 // errForkSelfUpdate: the stock updater installs upstream's release over this fork.
 var errForkSelfUpdate = errors.New("self-update is disabled in this fork; re-run deploy/fork-install.sh to update")
 
-// getPanelUpdateInfo keeps the legacy dashboard update action hidden.
 func (a *ServerController) getPanelUpdateInfo(c *gin.Context) {
-	jsonObj(c, &panel.PanelUpdateInfo{Channel: "stable", CurrentVersion: config.GetBaseVersion()}, nil)
+	info, err := a.panelService.GetUpdateInfo(c.Request.Context())
+	jsonObj(c, info, err)
 }
 
 // installXray installs or updates Xray to the specified version.
@@ -225,7 +224,7 @@ func (a *ServerController) getUpdateStatus(c *gin.Context) {
 	jsonObj(c, a.panelService.GetUpdateStatus(), nil)
 }
 
-// setUpdateChannel toggles whether self-update tracks the rolling dev release.
+// setUpdateChannel stores the legacy channel preference.
 func (a *ServerController) setUpdateChannel(c *gin.Context) {
 	dev, err := strconv.ParseBool(c.PostForm("dev"))
 	if err != nil {

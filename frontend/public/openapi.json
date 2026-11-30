@@ -7052,7 +7052,7 @@
         "tags": [
           "Server"
         ],
-        "summary": "Return the installed panel version.",
+        "summary": "Return whether a newer numbered release from the K&K fork is available for this installation.",
         "operationId": "get_panel_api_server_getPanelUpdateInfo",
         "responses": {
           "200": {
@@ -7069,6 +7069,15 @@
                       "type": "string"
                     },
                     "obj": {}
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "channel": "stable",
+                    "currentVersion": "3.11.0",
+                    "latestVersion": "v3.11.0-fw4",
+                    "updateAvailable": true
                   }
                 }
               }
@@ -7700,7 +7709,7 @@
         "tags": [
           "Server"
         ],
-        "summary": "Toggle the panel update channel between stable and the rolling per-commit dev release. Only effective on dev builds.",
+        "summary": "Store the legacy channel preference. Fork updates use numbered releases.",
         "operationId": "post_panel_api_server_setUpdateChannel",
         "requestBody": {
           "required": true,

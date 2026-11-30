@@ -1,5 +1,6 @@
-import { lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useQuery } from '@tanstack/react-query';
 import { Button, ConfigProvider, Layout, Modal, Result, Spin, message } from 'antd';
 import {
   CopyOutlined,
@@ -19,6 +20,8 @@ import {
 } from '@/models/status';
 import { useTheme } from '@/hooks/useTheme';
 import { useStatusQuery } from '@/api/queries/useStatusQuery';
+import { keys } from '@/api/queryKeys';
+import { waitForPanelUpdate } from '@/api/panelUpdate';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import AppSidebar from '@/layouts/AppSidebar';
 import { LazyMount } from '@/components/utility';
@@ -38,6 +41,14 @@ const XrayLogModal = lazy(() => import('./XrayLogModal'));
 const AmneziaWGLogModal = lazy(() => import('./AmneziaWGLogModal'));
 const VersionModal = lazy(() => import('./VersionModal'));
 import './IndexPage.css';
+
+interface PanelUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+}
+
+const UPDATE_CHECK_INTERVAL = 5 * 60_000;
 
 export default function IndexPage() {
   const { t } = useTranslation();
@@ -76,7 +87,64 @@ export default function IndexPage() {
     );
   }, []);
 
-  const displayVersion = window.X_UI_CUR_VER || '?';
+  const panelUpdate = useQuery({
+    queryKey: keys.server.panelUpdate(),
+    queryFn: async ({ signal }) => {
+      const msg = await HttpUtil.get<PanelUpdateInfo>(
+        '/panel/api/server/getPanelUpdateInfo',
+        undefined,
+        { signal, silent: true, timeout: 10_000 },
+      );
+      return msg.success ? msg.obj : null;
+    },
+    staleTime: UPDATE_CHECK_INTERVAL,
+    refetchInterval: UPDATE_CHECK_INTERVAL,
+  });
+  const displayVersion = panelUpdate.data?.currentVersion || window.X_UI_CUR_VER || '?';
+  const latestVersion = panelUpdate.data?.updateAvailable ? panelUpdate.data.latestVersion : '';
+  const updateRequest = useRef<AbortController | null>(null);
+  const [updatingPanel, setUpdatingPanel] = useState(false);
+  useEffect(() => () => updateRequest.current?.abort(), []);
+
+  async function updatePanel() {
+    if (!latestVersion || updateRequest.current) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    updateRequest.current = controller;
+    setUpdatingPanel(true);
+    try {
+      const msg = await HttpUtil.post<{ tag: string; runId?: string }>(
+        '/panel/api/server/updateForkPanel',
+        undefined,
+        { signal, silent: true, timeout: 15_000 },
+      );
+      if (signal.aborted) return;
+      if (!msg.success || !msg.obj?.tag) {
+        messageApi.error(msg.msg || t('pages.index.panelUpdateFailed'));
+        return;
+      }
+      if (!msg.obj.runId) {
+        await panelUpdate.refetch();
+        return;
+      }
+      const state = await waitForPanelUpdate(
+        '/panel/api/server/getUpdateStatus',
+        msg.obj.runId,
+        signal,
+      );
+      if (signal.aborted) return;
+      if (state === 'success') {
+        window.location.reload();
+      } else if (state === 'failed') {
+        messageApi.error(t('pages.index.panelUpdateFailed'));
+      } else {
+        messageApi.warning(t('pages.index.panelUpdateUnconfirmed'));
+      }
+    } finally {
+      updateRequest.current = null;
+      if (!signal.aborted) setUpdatingPanel(false);
+    }
+  }
 
   const setBusy = useCallback(({ busy, tip }: { busy: boolean; tip?: string }) => {
     setLoading(busy);
@@ -148,14 +216,16 @@ export default function IndexPage() {
           <Layout.Content className="content-area">
             <Spin
               aria-live="off"
-              spinning={loading || !fetched}
+              spinning={updatingPanel || loading || !fetched}
               delay={200}
-              description={loading ? loadingTip : t('loading')}
+              description={
+                updatingPanel ? t('pages.index.updatePanel') : loading ? loadingTip : t('loading')
+              }
               size="large"
             >
               {!fetched ? (
                 <div className="loading-spacer" />
-              ) : fetchError ? (
+              ) : fetchError && !updatingPanel ? (
                 <Result
                   status="error"
                   title={t('somethingWentWrong')}
@@ -173,6 +243,9 @@ export default function IndexPage() {
                     isMobile={isMobile}
                     accessLogEnable={accessLogEnable}
                     panelVersion={displayVersion}
+                    panelUpdateVersion={latestVersion}
+                    updatingPanel={updatingPanel}
+                    onUpdatePanel={updatePanel}
                     onStopXray={stopXray}
                     onRestartXray={restartXray}
                     onOpenLogs={() => setLogsOpen(true)}

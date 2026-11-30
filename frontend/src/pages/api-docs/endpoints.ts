@@ -618,7 +618,10 @@ export const sections: readonly Section[] = [
       {
         method: 'GET',
         path: '/panel/api/server/getPanelUpdateInfo',
-        summary: 'Return the installed panel version.',
+        summary:
+          'Return whether a newer numbered release from the K&K fork is available for this installation.',
+        response:
+          '{\n  "success": true,\n  "obj": { "channel": "stable", "currentVersion": "3.11.0", "latestVersion": "v3.11.0-fw4", "updateAvailable": true }\n}',
       },
       {
         method: 'GET',
@@ -738,8 +741,7 @@ export const sections: readonly Section[] = [
       {
         method: 'POST',
         path: '/panel/api/server/setUpdateChannel',
-        summary:
-          'Toggle the panel update channel between stable and the rolling per-commit dev release. Only effective on dev builds.',
+        summary: 'Store the legacy channel preference. Fork updates use numbered releases.',
         params: [
           {
             name: 'dev',

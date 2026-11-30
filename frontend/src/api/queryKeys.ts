@@ -1,6 +1,7 @@
 export const keys = {
   server: {
     status: () => ['server', 'status'] as const,
+    panelUpdate: () => ['server', 'panelUpdate'] as const,
     fail2banStatus: () => ['server', 'fail2banStatus'] as const,
   },
   nodes: {

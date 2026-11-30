@@ -26,12 +26,13 @@ import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
-import { useNodeMutations, type NodeUpdateStatus } from '@/api/queries/useNodeMutations';
+import { useNodeMutations } from '@/api/queries/useNodeMutations';
+import { waitForPanelUpdate } from '@/api/panelUpdate';
 import AppSidebar from '@/layouts/AppSidebar';
 import NodeList from './NodeList';
 import NodeFormModal from './NodeFormModal';
 import { setMessageInstance } from '@/utils/messageBus';
-import { HttpUtil, PromiseUtil } from '@/utils';
+import { HttpUtil } from '@/utils';
 
 export default function NodesPage() {
   const { t } = useTranslation();
@@ -187,30 +188,22 @@ export default function NodesPage() {
         if (!signal.aborted) setUpdatingIds(new Set(active));
       };
       const monitor = async (id: number, name: string, runId: string, tag: string) => {
-        const deadline = Date.now() + 8 * 60_000;
         try {
-          while (!signal.aborted && Date.now() < deadline) {
-            await PromiseUtil.sleep(4_000);
-            if (signal.aborted) return;
-            const msg = await HttpUtil.get<NodeUpdateStatus>(
-              `/panel/api/nodes/forkUpdateStatus/${id}`,
-              undefined,
-              { signal, silent: true, timeout: 11_000 },
-            );
-            if (signal.aborted) return;
-            if (!msg.success || msg.obj?.runId !== runId) continue;
-            if (msg.obj.state === 'success') {
-              messageApi.success(t('pages.nodes.forkUpdateSuccess', { name, tag }));
-              void refetch();
-              return;
-            }
-            if (msg.obj.state === 'failed') {
-              messageApi.error(t('pages.nodes.forkUpdateFailed', { name }));
-              void refetch();
-              return;
-            }
+          const state = await waitForPanelUpdate(
+            `/panel/api/nodes/forkUpdateStatus/${id}`,
+            runId,
+            signal,
+          );
+          if (signal.aborted) return;
+          if (state === 'success') {
+            messageApi.success(t('pages.nodes.forkUpdateSuccess', { name, tag }));
+            void refetch();
+          } else if (state === 'failed') {
+            messageApi.error(t('pages.nodes.forkUpdateFailed', { name }));
+            void refetch();
+          } else {
+            messageApi.warning(t('pages.nodes.forkUpdateUnconfirmed', { name }));
           }
-          if (!signal.aborted) messageApi.warning(t('pages.nodes.forkUpdateUnconfirmed', { name }));
         } finally {
           release(id);
         }

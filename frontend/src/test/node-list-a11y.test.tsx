@@ -63,7 +63,7 @@ describe('NodeList fork update', () => {
     renderList(false, [failing, online], onUpdate);
 
     const [offlineAction, onlineAction] = screen.getAllByRole('button', {
-      name: 'Update the fork',
+      name: 'Update',
     });
     expect((offlineAction as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(onlineAction as HTMLButtonElement);

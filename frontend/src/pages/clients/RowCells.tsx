@@ -5,7 +5,7 @@ import {
   CalendarOutlined,
   DeleteOutlined,
   EditOutlined,
-  HistoryOutlined,
+  FileTextOutlined,
   InfoCircleOutlined,
   QrcodeOutlined,
   RetweetOutlined,
@@ -72,7 +72,7 @@ export const ClientRowActions = memo(function ClientRowActions({
           size="small"
           type="text"
           style={ICON_BUTTON_STYLE}
-          icon={<HistoryOutlined aria-hidden />}
+          icon={<FileTextOutlined aria-hidden />}
           aria-label={t('pages.clients.usageLog')}
           onClick={() => onShowUsage(email)}
         />

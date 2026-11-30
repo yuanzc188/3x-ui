@@ -53,8 +53,9 @@ _openapi:
       title: List Xray binary versions available for install on this host.
       url: '#list-xray-binary-versions-available-for-install-on-this-host'
     - depth: 2
-      title: Return the installed panel version.
-      url: '#return-the-installed-panel-version'
+      title: Return whether a newer numbered release from the K&K fork is available
+        for this installation.
+      url: '#return-whether-a-newer-numbered-release-from-the-kk-fork-is-available-for-this-installation'
     - depth: 2
       title: Report the outcome of the most recent fork update. Match the runId
         returned by updateForkPanel.
@@ -120,9 +121,8 @@ _openapi:
         runId means the installed revision is already current.
       url: '#start-a-detached-update-to-a-numbered-release-from-the-kk-fork-requires-an-admin-or-node-admin-token-for-bearer-token-callers-a-result-without-runid-means-the-installed-revision-is-already-current'
     - depth: 2
-      title: Toggle the panel update channel between stable and the rolling per-commit
-        dev release. Only effective on dev builds.
-      url: '#toggle-the-panel-update-channel-between-stable-and-the-rolling-per-commit-dev-release-only-effective-on-dev-builds'
+      title: Store the legacy channel preference. Fork updates use numbered releases.
+      url: '#store-the-legacy-channel-preference-fork-updates-use-numbered-releases'
     - depth: 2
       title: Refresh the default GeoIP / GeoSite data files. Use the /:fileName
         variant to update one file.
@@ -220,8 +220,9 @@ _openapi:
         id: time-series-of-observatory-probe-results-for-one-outbound-tag-same-t-v-shape-as-the-other-history-endpoints
       - content: List Xray binary versions available for install on this host.
         id: list-xray-binary-versions-available-for-install-on-this-host
-      - content: Return the installed panel version.
-        id: return-the-installed-panel-version
+      - content: Return whether a newer numbered release from the K&K fork is available
+          for this installation.
+        id: return-whether-a-newer-numbered-release-from-the-kk-fork-is-available-for-this-installation
       - content: Report the outcome of the most recent fork update. Match the runId
           returned by updateForkPanel.
         id: report-the-outcome-of-the-most-recent-fork-update-match-the-runid-returned-by-updateforkpanel
@@ -270,9 +271,9 @@ _openapi:
           Requires an admin or node-admin token for bearer-token callers. A
           result without runId means the installed revision is already current.
         id: start-a-detached-update-to-a-numbered-release-from-the-kk-fork-requires-an-admin-or-node-admin-token-for-bearer-token-callers-a-result-without-runid-means-the-installed-revision-is-already-current
-      - content: Toggle the panel update channel between stable and the rolling
-          per-commit dev release. Only effective on dev builds.
-        id: toggle-the-panel-update-channel-between-stable-and-the-rolling-per-commit-dev-release-only-effective-on-dev-builds
+      - content: Store the legacy channel preference. Fork updates use numbered
+          releases.
+        id: store-the-legacy-channel-preference-fork-updates-use-numbered-releases
       - content: Refresh the default GeoIP / GeoSite data files. Use the /:fileName
           variant to update one file.
         id: refresh-the-default-geoip--geosite-data-files-use-the-filename-variant-to-update-one-file

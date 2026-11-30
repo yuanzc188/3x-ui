@@ -6,12 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -21,7 +18,6 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/version"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 	webruntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
@@ -31,9 +27,7 @@ import (
 // It handles panel restart, updates, and system-level panel controls.
 type PanelService struct{}
 
-// PanelUpdateInfo contains the current and latest available panel versions.
-// On the dev channel the version fields carry a "dev+<sha>" label and the commit
-// fields hold the short SHAs that drive the update-available decision.
+// PanelUpdateInfo describes the numbered fork release available to this installation.
 type PanelUpdateInfo struct {
 	Channel         string `json:"channel"`
 	CurrentVersion  string `json:"currentVersion"`
@@ -44,11 +38,6 @@ type PanelUpdateInfo struct {
 }
 
 const (
-	maxPanelReleaseBytes = 2 << 20
-	// devReleaseTag is the fixed-tag rolling pre-release the CI force-moves to the
-	// newest main commit; the dev update channel installs from it.
-	devReleaseTag = "dev-latest"
-
 	updateStatePending = "pending"
 	updateStateSuccess = "success"
 	updateStateFailed  = "failed"
@@ -68,8 +57,6 @@ type PanelUpdateStatus struct {
 	ExitCode   int    `json:"exitCode" example:"0"`
 	FinishedAt int64  `json:"finishedAt" example:"1735689612"`
 }
-
-var releaseCommitRegex = regexp.MustCompile(`(?i)commit=([0-9a-f]{7,40})`)
 
 // The mutex protects job submission. The script's file lock also prevents
 // overlapping runs when the panel restarts and this in-memory slot is lost.
@@ -108,56 +95,50 @@ func (s *PanelService) RestartPanel(delay time.Duration) error {
 	return nil
 }
 
-// GetUpdateInfo checks GitHub for the latest 3x-ui release. When the dev channel
-// is enabled on a dev build it compares commits against the rolling dev release;
-// otherwise it compares versions against the latest stable tag.
-func (s *PanelService) GetUpdateInfo() (*PanelUpdateInfo, error) {
-	if devChannelActive() {
-		return getDevUpdateInfo()
+func (s *PanelService) GetUpdateInfo(ctx context.Context) (*PanelUpdateInfo, error) {
+	info := &PanelUpdateInfo{Channel: "stable", CurrentVersion: config.GetPanelVersion()}
+	if _, _, _, err := forkUpdateTarget(); err != nil {
+		return info, nil
 	}
-	latest, err := fetchLatestPanelVersion()
+	tag, _, current, err := findForkUpdate(ctx)
 	if err != nil {
 		return nil, err
 	}
-	current := config.GetBaseVersion()
-	return &PanelUpdateInfo{
-		Channel:         "stable",
-		CurrentVersion:  current,
-		LatestVersion:   latest,
-		UpdateAvailable: isNewerVersion(latest, current),
-	}, nil
+	info.LatestVersion = tag
+	info.UpdateAvailable = !current
+	if current {
+		info.CurrentVersion = tag
+	}
+	return info, nil
 }
 
-// devChannelActive reports whether self-update should track the rolling dev
-// release. It is driven solely by the opt-in setting so the panel can
-// cross-grade a stable build onto the dev channel once the user enables it;
-// nothing updates without an explicit user action, so an unattended stable
-// binary with the toggle off stays on the stable channel.
-func devChannelActive() bool {
-	enabled, err := (&service.SettingService{}).GetDevChannelEnable()
-	return err == nil && enabled
-}
-
-// getDevUpdateInfo compares the running commit against the commit recorded in the
-// rolling dev release.
-func getDevUpdateInfo() (*PanelUpdateInfo, error) {
-	release, err := fetchPanelRelease(devReleaseTag)
+// forkUpdateTarget checks the local installation before offering or launching an update.
+func forkUpdateTarget() (exe, bash string, systemd bool, err error) {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		return "", "", false, fmt.Errorf("panel updates require a Linux installation running as root")
+	}
+	bash, err = exec.LookPath("bash")
 	if err != nil {
-		return nil, err
+		return "", "", false, fmt.Errorf("bash is required to run the panel updater: %w", err)
 	}
-	latestCommit := extractReleaseCommit(release)
-	if latestCommit == "" {
-		return nil, fmt.Errorf("dev release commit is unknown")
+	exe, err = os.Executable()
+	if err != nil {
+		return "", "", false, err
 	}
-	currentCommit := config.GetBuildCommit()
-	return &PanelUpdateInfo{
-		Channel:         "dev",
-		CurrentVersion:  config.GetPanelVersion(),
-		CurrentCommit:   shortCommit(currentCommit),
-		LatestCommit:    shortCommit(latestCommit),
-		LatestVersion:   "dev+" + shortCommit(latestCommit),
-		UpdateAvailable: !commitsEqual(currentCommit, latestCommit),
-	}, nil
+	exe, err = filepath.EvalSymlinks(exe)
+	if err != nil || filepath.Base(exe) != "x-ui" {
+		return "", "", false, fmt.Errorf("panel updater could not identify the installed x-ui binary")
+	}
+	manager := "rc-service"
+	if _, err := os.Stat("/run/systemd/system"); err == nil {
+		manager, systemd = "systemd-run", true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", "", false, fmt.Errorf("detect service manager: %w", err)
+	}
+	if _, err := exec.LookPath(manager); err != nil {
+		return "", "", false, fmt.Errorf("panel update requires %s: %w", manager, err)
+	}
+	return exe, bash, systemd, nil
 }
 
 // GetUpdateStatus reports the outcome of the most recently launched panel
@@ -185,13 +166,9 @@ func (s *PanelService) GetUpdateStatus() *PanelUpdateStatus {
 var forkUpdaterScript string
 
 func (s *PanelService) StartForkUpdate(ctx context.Context) (*webruntime.ForkUpdateLaunch, error) {
-	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
-		return nil, fmt.Errorf("panel updates require a Linux installation running as root")
-	}
-
-	bash, err := exec.LookPath("bash")
+	exe, bash, systemd, err := forkUpdateTarget()
 	if err != nil {
-		return nil, fmt.Errorf("bash is required to run the panel updater: %w", err)
+		return nil, err
 	}
 
 	runID := time.Now().UnixNano()
@@ -211,14 +188,6 @@ func (s *PanelService) StartForkUpdate(ctx context.Context) (*webruntime.ForkUpd
 	}
 	if current {
 		return &webruntime.ForkUpdateLaunch{Tag: tag}, nil
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
-	exe, err = filepath.EvalSymlinks(exe)
-	if err != nil || filepath.Base(exe) != "x-ui" {
-		return nil, fmt.Errorf("panel updater could not identify the installed x-ui binary")
 	}
 	main := filepath.Dir(exe)
 	binDir, err := filepath.Abs(config.GetBinFolderPath())
@@ -254,8 +223,7 @@ func (s *PanelService) StartForkUpdate(ctx context.Context) (*webruntime.ForkUpd
 	run := strconv.FormatInt(runID, 10)
 	proxy := strings.Replace((&service.SettingService{}).PanelEgressProxyURL(), "socks5://", "socks5h://", 1)
 	args := []string{bash, scriptPath, main, binDir, dbPath, statusFile, run, tag, archive, proxy}
-	switch _, err := os.Stat("/run/systemd/system"); {
-	case err == nil:
+	if systemd {
 		unitName := "x-ui-fork-update-" + run
 		systemdArgs := append([]string{"--unit", unitName, "/usr/bin/env"}, updateProxyEnvVars()...)
 		systemdArgs = append(systemdArgs, args...)
@@ -264,7 +232,7 @@ func (s *PanelService) StartForkUpdate(ctx context.Context) (*webruntime.ForkUpd
 			return nil, fmt.Errorf("start fork update job: %w: %s", err, strings.TrimSpace(string(out)))
 		}
 		logger.Infof("started fork update job via systemd-run unit %s", unitName)
-	case errors.Is(err, os.ErrNotExist):
+	} else {
 		cmd := exec.Command(args[0], args[1:]...)
 		setDetachedProcess(cmd)
 		if err := cmd.Start(); err != nil {
@@ -273,8 +241,6 @@ func (s *PanelService) StartForkUpdate(ctx context.Context) (*webruntime.ForkUpd
 		logger.Infof("started fork update job with pid %d", cmd.Process.Pid)
 		recordUpdatePID(cmd.Process.Pid)
 		go func() { _ = cmd.Wait() }()
-	default:
-		return nil, fmt.Errorf("detect service manager: %w", err)
 	}
 	launched = true
 	return &webruntime.ForkUpdateLaunch{Tag: tag, RunID: run}, nil
@@ -355,103 +321,4 @@ func releaseUpdateSlot() {
 	updateMu.Lock()
 	updateRunning = false
 	updateMu.Unlock()
-}
-
-func fetchLatestPanelVersion() (string, error) {
-	release, err := fetchPanelRelease("")
-	if err != nil {
-		return "", err
-	}
-	if release.TagName == "" {
-		return "", fmt.Errorf("latest panel release tag is empty")
-	}
-	return release.TagName, nil
-}
-
-// fetchPanelRelease fetches a release from GitHub. An empty tag resolves the
-// latest stable release; a non-empty tag (e.g. dev-latest) resolves that tag.
-func fetchPanelRelease(tag string) (*service.Release, error) {
-	url := "https://api.github.com/repos/MHSanaei/3x-ui/releases/latest"
-	if tag != "" {
-		url = "https://api.github.com/repos/MHSanaei/3x-ui/releases/tags/" + tag
-	}
-	client := (&service.SettingService{}).NewProxiedHTTPClient(10 * time.Second)
-	req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
-	if reqErr != nil {
-		return nil, reqErr
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API returned status %d: %s", resp.StatusCode, resp.Status)
-	}
-
-	var release service.Release
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxPanelReleaseBytes)).Decode(&release); err != nil {
-		return nil, err
-	}
-	return &release, nil
-}
-
-// extractReleaseCommit reads the build commit recorded in the dev release: first
-// the `commit=<sha>` marker the CI writes into the body, falling back to the
-// tag's target commit.
-func extractReleaseCommit(release *service.Release) string {
-	if m := releaseCommitRegex.FindStringSubmatch(release.Body); m != nil {
-		return strings.ToLower(m[1])
-	}
-	if isCommitSHA(release.TargetCommitish) {
-		return strings.ToLower(release.TargetCommitish)
-	}
-	return ""
-}
-
-func isCommitSHA(s string) bool {
-	s = strings.TrimSpace(s)
-	if len(s) < 7 || len(s) > 40 {
-		return false
-	}
-	for _, r := range s {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') && (r < 'A' || r > 'F') {
-			return false
-		}
-	}
-	return true
-}
-
-func shortCommit(sha string) string {
-	sha = strings.TrimSpace(sha)
-	if len(sha) > 8 {
-		return sha[:8]
-	}
-	return sha
-}
-
-// commitsEqual compares a short (injected) commit against a full release commit
-// by prefix, so an 8-char build stamp matches the 40-char release SHA.
-func commitsEqual(a, b string) bool {
-	a = strings.ToLower(strings.TrimSpace(a))
-	b = strings.ToLower(strings.TrimSpace(b))
-	if a == "" || b == "" {
-		return false
-	}
-	if len(a) > len(b) {
-		a, b = b, a
-	}
-	return strings.HasPrefix(b, a)
-}
-
-func isNewerVersion(latest string, current string) bool {
-	cmp, ok := version.Compare(latest, current)
-	if !ok {
-		return version.Normalize(latest) != version.Normalize(current)
-	}
-	return cmp > 0
-}
-
-func shellQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
