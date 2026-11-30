@@ -125,12 +125,13 @@ func TestSubscriptionRenderSettingsValues(t *testing.T) {
 	first := base.ForRequest("sub.example.com")
 	if !first.hostsFirst || first.datepicker != "jalali" || !first.showIdentityOnAllLinks || first.subInfoNodeEnable ||
 		first.subExpiredTemplate != "custom-expired" || first.subTrafficDepletedTemplate != "out-of-quota" ||
-		!first.subCalendarExpireInclusive || first.calendarExpireLocation != time.Local {
+		!first.subCalendarExpireInclusive || first.calendarExpireLocation == nil ||
+		first.calendarExpireLocation.String() != "Asia/Shanghai" {
 		t.Fatalf("legacy values were not preserved: date=%q expired=%q depleted=%q hosts=%v identity=%v info=%v inclusive=%v tz=%v",
 			first.datepicker, first.subExpiredTemplate, first.subTrafficDepletedTemplate, first.hostsFirst,
 			first.showIdentityOnAllLinks, first.subInfoNodeEnable, first.subCalendarExpireInclusive, first.calendarExpireLocation)
 	}
-	// A blank timezone is UTC, whereas a missing timezone uses Local.
+	// An explicitly blank timezone is UTC; the fork's fallback is Asia/Shanghai.
 	db := database.GetDB()
 	if err := db.Exec("UPDATE settings SET value = ? WHERE key = ?", "", "timeLocation").Error; err != nil {
 		t.Fatal(err)
